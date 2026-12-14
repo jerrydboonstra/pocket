@@ -382,7 +382,7 @@ check 'Copy after withdraw keeps the withdrawn explanation' "$(cat "$T/withdraw-
 recopy=$(handoff 'echo checked')
 tap "copy $recopy" >/dev/null
 chmod u+w "$T/state/run/$recopy.cmd"
-for recopy_bad in $'echo a\033[2Kb' $'echo a\xe2\x80\x8bb' $'echo a\n\n\n\n\n\n\n\necho b' "echo ghp_$(printf 'a%.0s' $(seq 36))"; do
+for recopy_bad in $'echo a\033[2Kb' $'echo a\xe2\x80\x8bb' $'echo a\n\n\n\n\n\n\n\necho b' $'echo a\n\xc2\xa0\necho b' $'echo a\n\xe2\xa0\x80\necho b' "echo ghp_$(printf 'a%.0s' $(seq 36))"; do
   printf '%s' "$recopy_bad" > "$T/state/run/$recopy.cmd"
   refp "$recopy"   # keep this loop testing text validation independently of the stored fingerprint
   tap "copy $recopy" > "$T/bad-copy.out" 2> "$T/bad-copy.err"; rc=$?

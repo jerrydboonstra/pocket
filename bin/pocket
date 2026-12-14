@@ -176,13 +176,16 @@ withdrawn_text() { local v; v=$(cat -- "$RUN_DIR/$1.withdrawn"); ! hidden_chars 
 # Unicode that changes what a screen shows, or shows as nothing: C1 controls (U+0080-009F), soft hyphen (U+00AD),
 # zero-width and bidi marks (U+200B-200F, U+061C), line and paragraph separators and bidi overrides (U+2028-202E), word
 # joiner and bidi isolates (U+2060-2069), the byte order mark (U+FEFF), the Hangul fillers (U+115F, U+1160, U+3164,
-# U+FFA0) and the tag characters (U+E0000-E007F). The one list, matched on the UTF-8 bytes under LC_ALL=C, so the locale
-# sshd passes does not matter.
+# U+FFA0) and the tag characters (U+E0000-E007F). Also the spaces that draw as a blank but are not one to the blank-line
+# check or to bash, so a line of them looks empty while the next line runs: no-break and narrow no-break space (U+00A0,
+# U+202F), the Ogham, typographic, math and ideographic spaces (U+1680, U+2000-200A, U+205F, U+3000) and the braille
+# blank (U+2800). The one list, matched on the UTF-8 bytes under LC_ALL=C, so the locale sshd passes does not matter.
 hidden_chars() {  # text; 0 when it holds one
   local LC_ALL=C
   case $1 in
-    *$'\xc2'[$'\x80'-$'\x9f'$'\xad']*|*$'\xd8\x9c'*|*$'\xe2\x80'[$'\x8b'-$'\x8f'$'\xa8'-$'\xae']*|*$'\xe2\x81'[$'\xa0'-$'\xa9']*|*$'\xef\xbb\xbf'*) return 0 ;;
+    *$'\xc2'[$'\x80'-$'\x9f'$'\xa0'$'\xad']*|*$'\xd8\x9c'*|*$'\xe2\x80'[$'\x80'-$'\x8f'$'\xa8'-$'\xaf']*|*$'\xe2\x81'[$'\x9f'-$'\xa9']*|*$'\xef\xbb\xbf'*) return 0 ;;
     *$'\xe1\x85'[$'\x9f'$'\xa0']*|*$'\xe3\x85\xa4'*|*$'\xef\xbe\xa0'*|*$'\xf3\xa0'[$'\x80'$'\x81']*) return 0 ;;
+    *$'\xe1\x9a\x80'*|*$'\xe3\x80\x80'*|*$'\xe2\xa0\x80'*) return 0 ;;
   esac
   return 1
 }
