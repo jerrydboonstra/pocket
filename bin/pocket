@@ -7,6 +7,8 @@
 # this computer, and the device sends back only the hash of what it saw on screen. Settings: lib/config.sh.
 set -u
 set -f
+# A run gets back the caller's umask and LC_ALL (verb_run): these two are for pocket's own files and parsing.
+CALLER_UMASK=$(umask) CALLER_LC_ALL=${LC_ALL-} CALLER_LC_ALL_SET=${LC_ALL+x}
 umask 077
 export LC_ALL=C
 
@@ -1379,6 +1381,11 @@ verb_run() {
   ( exec 7>&- 8<&-
     cd "$HOME" || exit 1
     export PATH="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$HOME/.local/bin"   # last: nothing that resolves today changes; tools you installed there are found
+    # the command runs as from the caller's shell: its umask and locale, and none of the door's ssh session, so a
+    # pocket it calls is a local call, not one read as from the device
+    umask "$CALLER_UMASK"
+    if [ -n "$CALLER_LC_ALL_SET" ]; then export LC_ALL=$CALLER_LC_ALL; else unset LC_ALL; fi
+    unset SSH_ORIGINAL_COMMAND SSH_CONNECTION SSH_CLIENT SSH_TTY
     trap : TERM                                     # waits out the watchdog's TERM; the command gets the default action
     "$script_bash" -c "$text"; rc=$?                # the bytes in memory, hashed above; stdin is empty so no command can eat a later line
     set -C; { echo exited > "$work/ended"; } 2>/dev/null
