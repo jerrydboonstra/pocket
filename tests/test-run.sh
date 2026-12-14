@@ -453,7 +453,21 @@ for u in 'c2 80:U+0080' 'c2 85:U+0085 NEL' 'c2 9b:U+009B CSI' 'c2 9f:U+009F' 'd8
 done
 check "ask accepts café" "$(printf 'echo caf\303\251\n' | "$pocket" ask --item x --who test:asker --why z 2>&1 | grep -c -E '^[0-9a-f]{8}$')" 1
 check "ask accepts CJK, an em dash and an emoji" "$(printf 'echo \346\227\245\346\234\254 \342\200\224 \360\237\230\200\n' | "$pocket" ask --item x --who test:asker --why z 2>&1 | grep -c -E '^[0-9a-f]{8}$')" 1
-check "ask accepts U+2027, U+205E, U+206A and U+2030 (next to the refused ranges)" "$(printf 'echo \342\200\247 \342\201\236 \342\201\252 \342\200\260\n' | "$pocket" ask --item x --who test:asker --why z 2>&1 | grep -c -E '^[0-9a-f]{8}$')" 1
+check "ask accepts U+2027, U+205E, U+2070 and U+2030 (next to the refused ranges)" "$(printf 'echo \342\200\247 \342\201\236 \342\201\260 \342\200\260\n' | "$pocket" ask --item x --who test:asker --why z 2>&1 | grep -c -E '^[0-9a-f]{8}$')" 1
+# 7a: the rest of Unicode's default-ignorable code points, which show as nothing: refused in the command and in --why
+for u in 'cd 8f:U+034F' 'e1 9e b4:U+17B4' 'e1 9e b5:U+17B5' 'e1 a0 8b:U+180B' 'e1 a0 8e:U+180E' 'e1 a0 8f:U+180F' \
+         'e2 81 aa:U+206A' 'e2 81 af:U+206F' 'ef b8 80:U+FE00' 'ef b8 8d:U+FE0D' 'ef bf b0:U+FFF0' 'ef bf b8:U+FFF8' \
+         'ef bf b9:U+FFF9' 'ef bf bb:U+FFFB' 'f0 9b b2 a0:U+1BCA0' 'f0 9b b2 a3:U+1BCA3' 'f0 9d 85 b3:U+1D173' \
+         'f0 9d 85 ba:U+1D17A' 'f3 a0 84 80:U+E0100' 'f3 a0 87 af:U+E01EF' 'f3 a0 bf bf:U+E0FFF'; do
+  bytes=${u%%:*}; name=${u#*:}; ig=''
+  for b in $bytes; do ig=$ig$(printf "\\x$b"); done
+  printf 'echo a%sb\n' "$ig" | "$pocket" ask --item x --who test:asker --why z >/dev/null 2>&1; rc=$?
+  check "ask refuses $name" "$rc" 2
+  printf 'echo a' | "$pocket" ask --item x --who test:asker --why "a${ig}b" >/dev/null 2>&1; rc=$?
+  check "ask refuses a --why with $name" "$rc" 2
+done
+check "ask accepts U+FE0E and U+FE0F (text and emoji style), as in a warning sign" "$(printf 'echo \342\232\240\357\270\217 \342\232\240\357\270\216\n' | "$pocket" ask --item x --who test:asker --why $'\xe2\x9a\xa0\xef\xb8\x8f build' --does $'\xe2\x9c\x94\xef\xb8\x8f ok' 2>&1 | grep -c -E '^[0-9a-f]{8}$')" 1
+check "ask accepts U+034E, U+17B6, U+180A, U+1810, U+FE10, U+FFFC and U+1D17B (next to the refused ranges)" "$(printf 'echo \315\216 \341\236\266 \341\240\212 \341\240\220 \357\270\220 \357\277\274 \360\235\205\273\n' | "$pocket" ask --item x --who test:asker --why z 2>&1 | grep -c -E '^[0-9a-f]{8}$')" 1
 # 7b: spaces that draw as a blank but are no blank to the blank-line check: a line of one looks empty, so a run of them
 # with blank lines between could hide the line that runs. Refused at ask, in --why, and at run on a rewritten entry.
 rm -f "$T"/ran/*
