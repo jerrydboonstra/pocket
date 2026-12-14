@@ -125,14 +125,27 @@ fine "new form with from and expiry" "restrict,from=\"10.0.0.0/8,192.168.0.0/16\
 migrated "old pocket with from and expiry" "restrict,from=\"10.0.0.0/8,192.168.0.0/16\",expiry-time=\"20300101\",$c $key comment" "restrict,from=\"10.0.0.0/8,192.168.0.0/16\",expiry-time=\"20300101\",$newc $key comment"
 migrated "expiry and no- options" "RESTRICT,expiry-time=\"20300101\",no-pty,no-X11-forwarding,no-agent-forwarding,no-port-forwarding,no-user-rc,Command=\"$T/bin/pocket\" $key" "RESTRICT,expiry-time=\"20300101\",no-pty,no-X11-forwarding,no-agent-forwarding,no-port-forwarding,no-user-rc,Command=\"$T/bin/pocket --door\" $key"
 migrated "old phone" "restrict,command=\"$T/bin/phone\" $key" "restrict,$newc $key"
-pbin="$T/a b,c/pocket"
-migrated "path with space and comma" "restrict,command=\"$pbin\" $key" "restrict,command=\"$pbin --door\" $key"
-# OpenSSH's authorized_keys option parser unescapes only backslash-double-quote.
-pbin=$T/'a"b'/pocket
-encoded=$T/'a\"b'/pocket
-migrated "path with a double quote" "restrict,command=\"$encoded\" $key" "restrict,command=\"$encoded --door\" $key"
-pbin=$T/'a\b'/pocket
-migrated "path with a backslash" "restrict,command=\"$pbin\" $key" "restrict,command=\"$pbin --door\" $key"
+# sshd runs the forced command as $SHELL -c "<command>", so a path the shell would split or expand never reaches pocket:
+# key add refuses it, for a new line and an old one alike, and changes nothing.
+badbin() { # <what> <pocket path> <lines...>
+  local what=$1; pbin=$2; shift 2; lineadd "$@"
+  check "$what: exit 1" "$rc" 1
+  check "$what: file unchanged" "$(cksum < "$T/ak3")" "$sum"
+  check "$what: no backup" "$(backups)" 0
+  check "$what: says why" "$(grep -c "sshd's shell would misread it" <<<"$out")" 1
+  check "$what: no key text printed" "$(grep -c AAAA <<<"$out")" 0
+}
+badbin "new line, path with space and comma" "$T/a b,c/pocket" "# no key yet"
+badbin "old line, path with space and comma" "$T/a b,c/pocket" "restrict,command=\"$T/a b,c/pocket\" $key"
+badbin "old line, path with a double quote" "$T/"'a"b'/pocket "restrict,command=\"$T/"'a\"b'"/pocket\" $key"
+badbin "old line, path with a backslash" "$T/"'a\b'/pocket "restrict,command=\"$T/"'a\b'"/pocket\" $key"
+for ch in '$' ';' "'" '`' '*' '&' '|' '(' '<' '~'; do
+  badbin "path with $ch" "$T/a${ch}b/pocket" "# no key yet"
+done
+check "a refused path is never written" "$(grep -c pocket "$T/ak3")" 0
+pbin="$T/a_b.c+d-e/pocket"
+asnew_plain() { lineadd "# no key yet"; check "$1: exit" "$rc" 0; check "$1: line" "$(grep -c "^restrict,command=\"$pbin --door\" $key" "$T/ak3")" 1; }
+asnew_plain "a path with _ . + and -"
 pbin=
 refused "marker plus another argument" 1 "restrict,command=\"$T/bin/pocket --door run\" $key"
 refused "phone with marker" 1 "restrict,command=\"$T/bin/phone --door\" $key"
