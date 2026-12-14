@@ -1553,6 +1553,10 @@ verb_key_add() {
   bin=${POCKET_BIN:-${PHONE_BIN:-$HOME/.local/bin/pocket}}
   auth=${POCKET_AUTHORIZED_KEYS:-${PHONE_AUTHORIZED_KEYS:-$HOME/.ssh/authorized_keys}}
   [ $# -eq 1 ] || key_die "give the device's public key file, or - for stdin"
+  # sshd runs the forced command through your login shell ($SHELL -c), so the path goes into it unquoted: a space, quote,
+  # $ or ; in it would be read as shell. Refuse such a path rather than write a line whose door never opens.
+  [[ $bin =~ ^[A-Za-z0-9/._+-]+$ ]] ||
+    key_die "nothing changed: the path to pocket, $(printf '%q' "$bin"), holds a character other than letters, digits and / . _ + -, and sshd's shell would misread it. Install pocket under a plain path, or set POCKET_BIN to one."
   if [ "$1" = - ]; then keytext=$(cat); else [ -f "$1" ] || key_die "no such file: $1"; keytext=$(cat -- "$1") || key_die "cannot read $1"; fi
 
   # Exactly one key line, and a key ssh-keygen accepts.
