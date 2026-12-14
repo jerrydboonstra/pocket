@@ -1405,7 +1405,8 @@ print_result() {
   printf 'Do: %s\n\nstatus %s\n' "$next" "$st"
   [ -f "$RUN_DIR/$1.rc" ] && echo "exit $(cat "$RUN_DIR/$1.rc")"
   [ -f "$RUN_DIR/$1.push" ] && cat "$RUN_DIR/$1.push"
-  if [ -f "$RUN_DIR/$1.out" ]; then echo "--- output"; cat "$RUN_DIR/$1.out"; fi
+  # no control bytes but newline and tab, as the full view: kept output must not move the cursor or recolour the screen
+  if [ -f "$RUN_DIR/$1.out" ]; then echo "--- output"; tr -d '\000-\010\013-\037\177' < "$RUN_DIR/$1.out"; fi
 }
 verb_result() { need_id "$1"; entry_exists "$1"; quiet_pipe print_result "$1"; }
 
