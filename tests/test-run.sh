@@ -110,6 +110,10 @@ id=$(ask $'printf \'y%.0s \' {1..300}\n'); h=$(hashof "$id"); tap "run $id $h" >
 check "a long output line is cut in the full view" "$(tap "full $id" | sed -n '/^--- output$/{n;p;}' | awk '{ print (length($0) <= 170) }')" 1
 id=$(ask $'printf \'a\\033[31mb\\r\\n\'\n'); h=$(hashof "$id"); tap "run $id $h" >/dev/null
 check "the full view drops control bytes from the output" "$(tap "full $id" | sed -n '/^--- output$/{n;p;}')" "a[31mb"
+check "result drops them the same way" "$("$pocket" result "$id" | sed -n '/^--- output$/{n;p;}')" "a[31mb"
+check "result keeps no control byte but newline" "$("$pocket" result "$id" | LC_ALL=C tr -d '\n' | LC_ALL=C grep -c '[[:cntrl:]]')" 0
+id=$(ask $'printf \'x\\ty\\033]0;title\\007\\n\'\n'); h=$(hashof "$id")
+check "Go's result keeps tabs, drops other control bytes" "$(tap "run $id $h" | sed -n '/^--- output$/{n;p;}')" "$(printf 'x\ty]0;title')"
 chmod u+w "$T/state/run/$id.cmd"; echo "why-it-was-refused" > "$T/state/run/$id.reason"; echo refused > "$T/state/run/$id.status"
 check "a refused entry's full view gives the reason" "$(tap "full $id" | grep -c -x 'refused: why-it-was-refused')" 1
 
