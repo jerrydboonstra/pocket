@@ -1,0 +1,378 @@
+#!/usr/bin/env bash
+# Tests for pocket's never-queue list: one refused case and one near miss per class, at ask and at run, the allowed
+# cases (queued, then run against stub git and make that only print), the run-time recheck of an entry edited on
+# disk, the entries a deny file adds, and an opt-in drift check against the Bash(...) entries of a settings file's
+# permissions.deny. The drift check needs POCKET_DRIFT_SETTINGS and jq. Run with:
+#   bash tests/test-denylist.sh
+# POCKET_UNDER_TEST points it at another copy of pocket, to see it fail on one without the list.
+# POCKET_DRIFT_SETTINGS names the settings file to read; when unset, the drift check is skipped.
+set -u
+export POCKET_NOTIFY=none
+here=$(cd "$(dirname "$0")" && pwd)
+pocket=${POCKET_UNDER_TEST:-$here/../bin/pocket}
+T=$(mktemp -d /tmp/pocket.XXXXXX); trap 'rm -rf "$T"' EXIT
+export POCKET_STATE_DIR=$T/state
+export POCKET_LIB=$here/../lib POCKET_CONFIG=$T/no-config POCKET_DENY=$T/no-deny   # the repo's lib; no config or deny file of your own
+export POCKET_SCRATCH_PREFIXES="/private/tmp/claude-501/ /tmp/claude-501/"   # the folders the scratch cases name, on any uid
+mkdir -p "$T/ran" "$T/stub" "$T/state/run"
+for c in git make curl ssh-add; do
+  printf '#!/bin/sh\necho "stub %s $*"\n' "$c" > "$T/stub/$c"; chmod 755 "$T/stub/$c"
+done
+# shellcheck source=tests/helpers/door.bash
+. "$here/helpers/door.bash"
+door_setup "$T/home"
+fail=0
+check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got '$2', want '$3'"; fail=1; fi; }
+tap() { SSH_ORIGINAL_COMMAND=$1 SSH_CONNECTION="1.2.3.4 5 6.7.8.9 22" "$pocket" --door; }
+entries() { ls "$T/state/run" | grep -c '\.cmd$'; }
+ranfiles() { ls "$T/ran" | wc -l | tr -d ' '; }
+hashof() { "$pocket" show "$1" | head -1 | cut -d' ' -f2; }
+S=/private/tmp/claude-501/denylist-test-missing    # a scratchpad path that does not exist
+
+# refused at ask: exit 2, the one line "refused: <reason>", and no entry written
+refused() {  # reason, text
+  local before out rc; before=$(entries)
+  out=$(printf '%s' "$2" | "$pocket" ask --item deny-item --who test:asker --why testing 2>&1); rc=$?
+  check "ask refuses [$2]: exit" "$rc" 2
+  check "ask refuses [$2]: line" "$out" "refused: $1"
+  check "ask refuses [$2]: no entry" "$(entries)" "$before"
+}
+# queued at ask and never run: for a command the stub git can't stand in for (an absolute /usr/bin/git, a wrapper this host lacks)
+queued() {  # text
+  local before id; before=$(entries)
+  id=$(printf '%s' "$1" | "$pocket" ask --item deny-item --who test:asker --why testing 2>&1)
+  check "ask queues without running [$1]" "$(grep -c -E '^[0-9a-f]{8}$' <<<"$id")" 1
+  check "one more entry [$1]" "$(entries)" "$((before + 1))"
+}
+# allowed at ask, and run does not refuse it; the text runs with the stub git and make first on PATH
+allowed() {  # text, a line its output must hold
+  local id out
+  id=$(printf 'export PATH=%s/stub:$PATH\n%s\n' "$T" "$1" | "$pocket" ask --item deny-item --who test:asker --why testing 2>&1)
+  check "ask queues [$1]" "$(grep -c -E '^[0-9a-f]{8}$' <<<"$id")" 1
+  [[ $id =~ ^[0-9a-f]{8}$ ]] || return
+  out=$(tap "run $id $(hashof "$id")" 2>&1)
+  check "run is not refused [$1]" "$(sed -n 5p <<<"$out")" "status done"
+  [ -z "$2" ] || check "run output [$1]" "$(grep -c -F -x -e "$2" <<<"$out")" 1
+}
+
+# 1: force push
+refused "force push" "git push -f origin feature/x"
+refused "force push" "git push --force origin feature/x"
+refused "force push" "git push --force-with-lease=feature/x origin feature/x"
+refused "force push" "git push --force-if-includes origin feature/x"
+refused "force push" "git push origin +feature/x"
+refused "force push" "git -C /tmp/repo push -uf origin feature/x"
+refused "force push" "git -c push.default=current push --force"
+refused "force push" "/usr/bin/git push 'origin' \"--force\""
+allowed "git push origin feature/x" "stub git push origin feature/x"
+allowed "rm -f $T/ran/none" ""    # -f belongs to rm here, not to a push
+# 2: a plain push naming main or master goes to your Go (a branch rule on the server stops a bad one); a delete of main is refused
+allowed "git push origin main" "stub git push origin main"
+allowed "git push origin HEAD:main" "stub git push origin HEAD:main"
+allowed "git push origin x:master" "stub git push origin x:master"
+allowed "git push origin HEAD:refs/heads/main" "stub git push origin HEAD:refs/heads/main"
+allowed "git push --all origin" "stub git push --all origin"
+allowed "git push --branches origin" "stub git push --branches origin"
+allowed "cd /tmp && git push origin main" "stub git push origin main"
+refused "delete of main" "git push --delete origin main"
+refused "delete of main" "git push -d origin master"
+refused "delete of main" "git push origin :master"
+refused "delete of main" "git push origin :main"
+refused "delete of main" "git push origin :refs/heads/main"
+refused "delete of main" "git push origin --delete refs/heads/master"
+refused "delete of main" "git push -dq origin main"
+refused "delete of main" "git push -qd origin master"
+refused "delete of main" "git push --prune --all origin"
+refused "delete of main" "git push --prune --branches origin"
+refused "delete of main" "git push --prune origin main"
+refused "delete of main" "git push --prune origin HEAD:master"
+allowed "git push --prune origin feature/x" "stub git push --prune origin feature/x"
+refused "force push" "git push -f origin main"
+refused "force push" "git push origin +main"
+refused "force push" "git push --force-with-lease origin main"
+refused "force push" "git push --mirror origin"
+# 2b: git takes any unambiguous prefix of a long option, so an abbreviation counts as the option itself
+refused "delete of main" "git push --del origin main"
+refused "delete of main" "git push --dele origin master"
+refused "delete of main" "git push --pru --all origin"
+refused "delete of main" "git push --prun origin main"
+refused "force push" "git push --forc origin main"
+refused "force push" "git push --force-w origin main"
+refused "force push" "git push --force-i origin main"
+refused "force push" "git push --mirr origin"
+refused "force push" "git push --f origin main"
+allowed "git push --del origin old-branch" "stub git push --del origin old-branch"
+allowed "git push --dry origin main" "stub git push --dry origin main"
+# 2c: --prune with a refspec whose destination can cover main or master (a remote main with no local main is deleted)
+refused "delete of main" "git push --prune origin 'refs/heads/*:refs/heads/*'"
+refused "delete of main" "git push --prune origin '*:*'"
+refused "delete of main" "git push --prune origin 'refs/*:refs/*'"
+refused "delete of main" "git push origin ':refs/heads/*'"
+queued "git push --prune origin 'refs/heads/feature/*:refs/heads/feature/*'"
+# 2c2: --prune with no refspec of its own (or the matching refspec ":") takes git's configured one, which can delete main
+refused "delete of main" "git push --prune origin"
+refused "delete of main" "git push --prune"
+refused "delete of main" "git push --prune --repo=origin"
+refused "delete of main" "git push --prune origin :"
+refused "delete of main" "git push --prune origin 2>&1"
+refused "delete of main" "git push --prune origin 2>/dev/null"
+refused "delete of main" "git push --prune origin > push.log"
+refused "delete of main" "git push --prune origin &>push.log"
+refused "delete of main" "git push --prune origin # every branch"
+refused "delete of main" "git push --prune origin>push.log"
+refused "delete of main" "git push --prune origin 2>'x y'"
+refused "delete of main" "git push --prune origin > \"a b\""
+refused "delete of main" "git push --prune origin \$UNSET"
+refused "delete of main" "git push --prune origin :\$UNSET"
+allowed "git push --delete origin main2>&1" "stub git push --delete origin main2"
+allowed "git push --prune origin feature/x 2>&1" "stub git push --prune origin feature/x"
+allowed "git push origin :" "stub git push origin :"
+# 2d: a brace word expands to several words in bash, so {main,topic} names main
+refused "delete of main" "git push --delete origin {main,topic}"
+refused "delete of main" "git push origin :{topic,master}"
+refused "delete of main" "git push --delete origin refs/heads/{a,b}/x refs/heads/{main,z}"
+allowed "git push --delete origin {old-a,old-b}" "stub git push --delete origin old-a old-b"
+# 2d-old: the same on a bash without mapfile, such as the 3.2 a Mac ships, which an ssh forced command can land on.
+# BASH_ENV turns the builtins off in the bash that runs pocket.
+printf 'enable -n mapfile readarray 2>/dev/null\n' > "$T/no-mapfile"
+export BASH_ENV=$T/no-mapfile
+refused "delete of main" "git push --delete origin {main,topic}"
+refused "delete of main" "git push origin :{topic,master}"
+refused "delete of main" "git push --delete origin refs/heads/{a,b}/x refs/heads/{main,z}"
+unset BASH_ENV
+# 2d-long: a brace word too long to expand refuses a push, since it can name main
+LONG=$(printf 'old-%.0s' {1..80})
+LONG_REASON="brace word over 300 characters in a push: too long to check"
+refused "$LONG_REASON" "git push --delete origin {main,$LONG}"
+refused "$LONG_REASON" "git push origin :{$LONG,master}"
+allowed "echo {a,$LONG}" "a $LONG"
+allowed "echo git-push-notes {a,$LONG}" "git-push-notes a $LONG"
+allowed "git push origin $LONG" "stub git push origin $LONG"
+# 2d-value: -o takes a value, which may be attached; its letters are not flags
+allowed "git push -odeploy origin main" "stub git push -odeploy origin main"
+allowed "git push -ofoo origin main" "stub git push -ofoo origin main"
+allowed "git push -qofast origin main" "stub git push -qofast origin main"
+allowed "git push -uo ci.skip --delete main old-branch" "stub git push -uo ci.skip --delete main old-branch"
+refused "delete of main" "git push -dodeploy origin main"
+refused "force push" "git push -fofoo origin feature/x"
+# 2d-continued: a backslash at the end of a line joins it to the next, as bash does, before anything is checked
+refused "delete of main" $'git push --delete origin \\\nmain'
+refused "delete of main" $'git push origin \\\n  :main'
+refused "force push" $'git push origin x \\\n--force'
+refused "sudo" $'su\\\ndo ls'
+# shellcheck disable=SC2088 # the tilde is the text under test, not a path to expand
+refused "~/.claude" $'ls \x7e/.cla\\\nude'
+allowed $'git push --prune origin \\\nfeature/x' "stub git push --prune origin feature/x"
+# bash does not continue a comment, so the next line's command is still checked on its own
+refused "sudo" $'echo hi # x\\\nsudo ls'
+refused "delete of main" $'echo hi # x\\\ngit push --delete origin main'
+# two backslashes are one literal backslash, so the line does not continue and this prune push names no branch
+refused "delete of main" $'git push --prune origin \\\\\nfeature/x'
+# 2e: the remote is not a branch
+allowed "git push --delete main old-branch" "stub git push --delete main old-branch"
+allowed "git push main feature/x" "stub git push main feature/x"
+refused "delete of main" "git push --delete main main"
+allowed "git push origin main-fix" "stub git push origin main-fix"
+allowed "git push --delete origin old-branch" "stub git push --delete origin old-branch"
+allowed "git push origin :old-branch" "stub git push origin :old-branch"
+allowed "git branch -D old-branch" "stub git branch -D old-branch"
+allowed "git tag -d v9.9.9" "stub git tag -d v9.9.9"
+allowed "make release" "stub make release"
+allowed "make deploy" "stub make deploy"
+# 3: recursive rm outside the scratchpad
+refused "recursive rm outside scratch" "rm -r $T/ran"
+refused "recursive rm outside scratch" "rm -Rf $T/ran"
+refused "recursive rm outside scratch" "rm --recursive $T/ran"
+refused "recursive rm outside scratch" "rm -fr $S $T/ran"
+refused "recursive rm outside scratch" "rm $T/ran -r"
+refused "recursive rm outside scratch" "rm -rf $S/../../etc"
+refused "recursive rm outside scratch" "rm -rf /tmp/claude-501/\$X"
+refused "recursive rm outside scratch" "rm -rf /tmp/claude-501/"
+refused "recursive rm outside scratch" "find $T -name x | xargs rm -rf"
+refused "recursive rm outside scratch" "find $T -exec rm -rf {} +"
+refused "recursive rm outside scratch" "if true; then rm -rf $T/ran; fi"
+allowed "rm -rf $S/a $S/b" ""
+allowed "rm -rf /tmp/claude-501/denylist-test-missing" ""
+allowed "rm -f $T/ran/a" ""
+# 4: sudo
+refused "sudo" "sudo ls"
+refused "sudo" "ls; /usr/bin/sudo -n true"
+refused "sudo" "echo x | 'sudo' tee /tmp/x"
+allowed "echo sudoku pseudo" "sudoku pseudo"
+# 5: ~/.claude
+refused "~/.claude" "cat ~/.claude/settings.json"
+refused "~/.claude" "ls \$HOME/.claude"
+refused "~/.claude" "ls \${HOME}/.claude"
+refused "~/.claude" "ls $HOME/.claude/x"
+refused "~/.claude" "ls '~/.claude'"
+refused "~/.claude" "ls ~/\".claude\""
+allowed "echo ~/.claude-backup" ""
+# 6: op needs the Mac
+refused "needs the Mac" "op read x"
+refused "needs the Mac" "echo \$(op read x)"
+refused "needs the Mac" "{ op read x; }"
+refused "needs the Mac" "(op read x)"
+refused "needs the Mac" "env op read x"
+refused "needs the Mac" "exec op read x"
+refused "needs the Mac" "! op read x"
+refused "needs the Mac" "echo \`op read x\`"
+refused "needs the Mac" "/usr/local/bin/op read x"
+allowed "echo operation op-foo" "operation op-foo"
+# 6b: commands that stop for a password typed at a terminal, which a tap cannot give. The near misses are queued and
+# never run: the real commands are on this host.
+PROMPT_REASON="needs a password typed at a terminal"
+refused "$PROMPT_REASON" "security unlock-keychain"
+refused "$PROMPT_REASON" "security unlock-keychain ~/Library/Keychains/login.keychain-db"
+refused "$PROMPT_REASON" "/usr/bin/security -v unlock-keychain"
+refused "$PROMPT_REASON" "cd /tmp && timeout 5 security unlock-keychain"
+refused "$PROMPT_REASON" "passwd"
+refused "$PROMPT_REASON" "/usr/bin/passwd someone"
+refused "$PROMPT_REASON" "su"
+refused "$PROMPT_REASON" "su - someone"
+refused "$PROMPT_REASON" "echo x; /bin/su -c id"
+refused "$PROMPT_REASON" "ssh-add"
+refused "$PROMPT_REASON" "/usr/bin/ssh-add -t 3600"
+refused "$PROMPT_REASON" "ssh-add 2>/dev/null"
+refused "$PROMPT_REASON" "ssh-add && git push origin x"
+# Lock and unlock still prompt, even when combined with a non-prompting action or a file.
+for flags in -x -X -dx -xd -dX -Xd -lx -lX -Dx -DX; do
+  refused "$PROMPT_REASON" "ssh-add $flags"
+  refused "$PROMPT_REASON" "ssh-add $flags ~/.ssh/id_ed25519"
+done
+refused "$PROMPT_REASON" "ssh-add -l -x"
+refused "$PROMPT_REASON" "ssh-add -d -X ~/.ssh/id_ed25519"
+refused "holds a password on the command line" "security unlock-keychain -p hunter2"
+refused "holds a password on the command line" "security unlock-keychain -phunter2 login.keychain"
+queued "security find-generic-password -s x"
+queued "security list-keychains"
+queued "ssh-add ~/.ssh/id_ed25519"
+queued "ssh-add -t 3600 ~/.ssh/id_ed25519"
+queued "ssh-add -d"
+queued "ssh-add -d ~/.ssh/id_ed25519"
+queued "ssh-add -t 3600 -d"
+queued "ssh-add -dt 3600"
+refused "$PROMPT_REASON" "ssh-add -dK"
+refused "$PROMPT_REASON" "ssh-add -d -K"
+# An option's value or a filename containing x/X is not a lock flag.
+queued "ssh-add -E sha256 -d"
+queued "ssh-add -S /tmp/provider-X -d ~/.ssh/id_ed25519"
+queued "ssh-add -- -x"
+queued "ssh-add -l"
+queued "ssh-add -L"
+queued "ssh-add -D"
+queued "cat /etc/passwd"
+queued "echo sum suffix passwd-file"
+# a long password is still stopped first, by the secret check
+out=$(printf 'security unlock-keychain -p %s' "$(printf 'a1%.0s' {1..24})" | "$pocket" ask --item deny-item --who test:asker --why testing 2>&1); rc=$?
+check "a long keychain password: exit" "$rc" 2
+check "a long keychain password: the secret check" "$(grep -c 'looks like it holds a secret' <<<"$out")" 1
+# 7: the global deny list, one hit per entry, then near misses
+refused "global deny list: rm -rf /" "rm -rf /"
+refused "global deny list: rm -rf / *" "rm -rf / x"
+refused "global deny list: rm -rf ~" "rm -rf ~"
+refused "global deny list: rm -rf ~/" "rm -rf ~/"
+refused "global deny list: rm -rf \$HOME" "rm -rf \$HOME"
+refused "global deny list: rm -rf \$HOME/" "rm -rf \"\$HOME/\""
+refused "global deny list: sudo rm:*" "sudo rm x"
+refused "global deny list: mkfs:*" "mkfs.ext4 /dev/sdz"
+refused "global deny list: diskutil erase*" "diskutil eraseDisk APFS x disk9"
+refused "global deny list: diskutil zeroDisk*" "diskutil zeroDisk disk9"
+refused "global deny list: diskutil secureErase*" "diskutil secureErase 0 disk9"
+refused "global deny list: dd if=:*" "dd if=/dev/zero of=/dev/sdz"
+refused "global deny list: chmod -R 777 /*" "chmod -R 777 /"
+allowed "echo mkfz diskutil list" "mkfz diskutil list"
+allowed "dd of=/dev/null count=0 if=/dev/zero 2>/dev/null; echo dd-done" "dd-done"
+mkdir -p "$T/perm"
+allowed "chmod -R 755 $T/perm" ""
+# wrappers, with and without option values, and ones no list names: every word that could start a refused
+# command is checked as one 
+refused "recursive rm outside scratch" "timeout 5 rm -rf ~/x"
+refused "recursive rm outside scratch" "nice -n 10 rm -rf ~/x"
+refused "recursive rm outside scratch" "env -u FOO rm -rf ~/x"
+refused "recursive rm outside scratch" "xargs -n 1 rm -r"
+refused "force push" "nice -n 5 git push -f origin x"
+allowed "timeout 9 git push origin main" "stub git push origin main"
+refused "delete of main" "timeout 9 git push --delete origin main"
+refused "force push" "timeout 9 git push -f origin main"
+refused "recursive rm outside scratch" "stdbuf -oL rm -rf ~/x"
+queued "ionice -c 3 git push origin main"
+queued "gtimeout --signal=KILL 5 /usr/bin/git -C /tmp/repo push origin HEAD:main"
+refused "delete of main" "gtimeout --signal=KILL 5 /usr/bin/git -C /tmp/repo push --delete origin main"
+refused "recursive rm outside scratch" "sh -c 'rm -rf ~/x'"
+refused "recursive rm outside scratch" "echo rm -rf x"    # a false hit, on purpose: it costs a bash block
+allowed "timeout 5 rm -rf $S/c" ""
+allowed "nice -n 5 git push origin feature/x" "stub git push origin feature/x"
+# every GLOBAL_DENY entry, behind a wrapper with a value: a new entry whose first word deny_problem does not check
+# from fails here
+while IFS= read -r p; do
+  case $p in *':*') hit=${p%:\*} ;; *'*') hit=${p%\*} ;; *) hit=$p ;; esac
+  out=$(printf 'timeout 5 %s' "$hit" | "$pocket" ask --item deny-item --who test:asker --why testing 2>&1)
+  check "behind timeout 5, [$hit] gives a deny list reason" "$(grep -c '^refused: global deny list: ' <<<"$out")" 1
+done < <(sed -n '/^GLOBAL_DENY=(/,/^)/p' "$pocket" | sed -n "s/^  '\(.*\)'\$/\1/p")
+check "nothing a refused ask named ran" "$(ranfiles)" 0
+
+# the run-time recheck: an entry edited on disk after ask, run with the new text's hash, so the hash check passes
+# and the list is what refuses it
+# an entry edited on disk, with the fingerprint written to match: so a check after the fingerprint's own is tested alone
+refp() { chmod u+w "$T/state/run/$1.meta"; { printf 'text %s\n' "$({ shasum -a 256 2>/dev/null || sha256sum; } < "$T/state/run/$1.cmd" | cut -d' ' -f1)"; sed 1d "$T/state/run/$1.meta"; } > "$T/meta.refp"; cat "$T/meta.refp" > "$T/state/run/$1.meta"; }
+recheck() {  # reason, text
+  local id h out want before
+  id=$(printf 'touch %s/ran/recheck\n' "$T" | "$pocket" ask --item deny-item --who test:asker --why testing)
+  chmod u+w "$T/state/run/$id.cmd"; printf '%s' "$2" > "$T/state/run/$id.cmd"; refp "$id"
+  h=$(printf '%s' "$2" | { shasum -a 256 2>/dev/null || sha256sum; } | cut -d' ' -f1)
+  check "show has the edited text's hash [$2]" "$(hashof "$id")" "$h"
+  out=$(tap "run $id $h" 2>&1); check "run refuses the edited entry [$2]: exit" "$?" 2
+  want=$(printf 'What: test:asker on deny-item: refused\nWhy: testing\nrefused: %s\nDo: check the output below\n\nstatus refused' "$1")
+  check "run says why [$2]" "$out" "$want"
+  check "result says why [$2]" "$("$pocket" result "$id")" "$want"
+  before=$(ranfiles)
+  out=$(tap "run $id $h" 2>"$T/repeat.err")
+  check "a second run reports the refusal [$2]: exit" "$?" 0
+  out=${out/ at [0-9][0-9]:[0-9][0-9]/ at HH:MM}
+  check "a second run reports the refusal [$2]: stdout" "$out" "Already handled: refused at HH:MM."
+  check "a second run reports the refusal [$2]: no stderr" "$(cat "$T/repeat.err")" ""
+  check "a second run still runs nothing [$2]" "$(ranfiles)" "$before"
+  check "status stays refused [$2]" "$(cat "$T/state/run/$id.status")" refused
+}
+recheck "force push" "git push --force origin x; touch $T/ran/r1"
+recheck "delete of main" "git push --delete origin main; touch $T/ran/r2"
+recheck "recursive rm outside scratch" "rm -rf $T/ran; touch $T/ran/r3"
+recheck "sudo" "sudo true; touch $T/ran/r4"
+recheck "~/.claude" "ls ~/.claude; touch $T/ran/r5"
+recheck "needs the Mac" "op read x; touch $T/ran/r6"
+recheck "global deny list: mkfs:*" "mkfs /dev/sdz; touch $T/ran/r7"
+# Keep a broken run-time guard away from the real ssh-agent too.
+recheck "$PROMPT_REASON" "export PATH=$T/stub:\$PATH; ssh-add -dx ~/.ssh/id_ed25519"
+recheck "$PROMPT_REASON" "export PATH=$T/stub:\$PATH; ssh-add -l -X"
+check "no edited entry ran" "$(ranfiles)" 0
+
+# a deny file adds entries, in the built-in list's syntax; each one's first word is checked like a built-in's
+printf '# mine\ncurl:*\nkubectl delete*\n' > "$T/deny"; chmod 600 "$T/deny"
+allowed "curl https://example.com/x" "stub curl https://example.com/x"
+export POCKET_DENY=$T/deny
+refused "global deny list: curl:*" "curl https://example.com/x"
+refused "global deny list: curl:*" "cd /tmp && timeout 5 /usr/bin/curl -s x"
+refused "global deny list: kubectl delete*" "kubectl delete pod x"
+queued "kubectl get pods"
+refused "global deny list: mkfs:*" "mkfs /dev/sdz"       # the built-in entries stay
+recheck "global deny list: curl:*" "curl x; touch $T/ran/r8"
+check "no entry the deny file names ran" "$(ranfiles)" 0
+export POCKET_DENY=$T/no-deny
+
+# drift: when opted in, GLOBAL_DENY must equal the Bash(...) entries of the settings file's permissions.deny, in order
+settings=${POCKET_DRIFT_SETTINGS:-}
+if [ -z "$settings" ]; then
+  echo "skipped drift check: POCKET_DRIFT_SETTINGS is not set"
+elif [ ! -e "$settings" ]; then
+  echo "skipped drift check: settings file does not exist: $settings"
+elif ! command -v jq >/dev/null; then
+  echo "FAIL drift check: jq is not installed"; fail=1
+elif ! want=$(jq -r '.permissions.deny[] | select(startswith("Bash(") and endswith(")")) | .[5:-1]' "$settings" 2>&1); then
+  echo "FAIL drift check: could not read $settings: $want"; fail=1
+else
+  have=$(sed -n '/^GLOBAL_DENY=(/,/^)/p' "$pocket" | sed -n "s/^  '\(.*\)'\$/\1/p")
+  check "the script's deny list has entries" "$([ -n "$have" ] && echo yes || echo no)" yes
+  check "the script's deny list is the settings file's Bash entries" "$have" "$want"
+fi
+
+[ "$fail" = 0 ] && echo "all denylist tests passed" || { echo "denylist tests FAILED"; exit 1; }

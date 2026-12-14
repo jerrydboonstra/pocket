@@ -1,0 +1,61 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>pocket shortcut card</title>
+<!-- Drawn by hand, not a capture. 360 x 232 CSS px, the tile's caption drawn under it in GitHub's muted grey for each mode; scripts/shortcut-card.sh renders it at 2x. Add ?dark for the dark version.
+     The summary lines follow the actions lib/shortcut.py emits, in the order each first appears: change them together. -->
+<style>
+  :root { --tile-a: #6fb4fb; --tile-b: #4c8ff2; --card-a: #4a93f6; --card-b: #3577e0; --muted: #59636e; }
+  :root.dark { --tile-a: #5b93da; --tile-b: #3f6db8; --card-a: #2f6dcc; --card-b: #25549f; --muted: #9198a1; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 360px; height: 232px; background: transparent; }
+  body { display: flex; gap: 8px; align-items: flex-start; color: #fff;
+         font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif; }
+  .side { flex: 0 0 112px; }
+  .caption { margin-top: 10px; color: var(--muted); font-size: 12px; line-height: 16px; font-weight: 500; }
+  .tile { position: relative; height: 86px; border-radius: 18px;
+          background: radial-gradient(circle at 55% 0%, var(--tile-a), var(--tile-b) 85%); }
+  .glyph { position: absolute; left: 10px; top: 10px; width: 26px; height: 26px; }
+  .name { position: absolute; left: 11px; bottom: 10px; font-size: 15px; font-weight: 700; }
+  .play { position: absolute; border-radius: 50%; background: rgba(255,255,255,.24); display: grid; place-items: center; }
+  .play::after { content: ""; border-style: solid; border-color: transparent transparent transparent #fff; margin-left: 12%; }
+  .tile .play { right: 9px; top: 9px; width: 24px; height: 24px; }
+  .tile .play::after { border-width: 5px 0 5px 8px; }
+  .card { position: relative; flex: 1; height: 232px; border-radius: 26px; padding: 58px 14px 14px;
+          background: linear-gradient(var(--card-a), var(--card-b)); }
+  .card .glyph { left: 14px; top: 14px; width: 30px; height: 30px; }
+  .card .play { right: 12px; top: 12px; width: 34px; height: 34px; }
+  .card .play::after { border-width: 7px 0 7px 11px; }
+  h1 { font-size: 14px; font-weight: 700; margin-bottom: 8px; }
+  ul { list-style: none; }
+  li { position: relative; padding-left: 13px; font-size: 12.5px; line-height: 16px; font-weight: 600; margin-top: 6px; }
+  li::before { content: ""; position: absolute; left: 1px; top: 6px; width: 5px; height: 5px; border-radius: 50%;
+               background: rgba(255,255,255,.75); }
+</style>
+<script>if (location.search === "?dark") document.documentElement.className = "dark";</script>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="wand" viewBox="0 0 26 26" fill="#fff">
+    <path d="M3.5 20.4 14.2 9.7l2.1 2.1L5.6 22.5a1.5 1.5 0 0 1-2.1-2.1Z" opacity=".75"/>
+    <path d="m15 8.9 2.2-2.2a1.5 1.5 0 0 1 2.1 2.1L17.1 11Z"/>
+    <path d="m20.5 11.5 1 2.5 2.5 1-2.5 1-1 2.5-1-2.5-2.5-1 2.5-1ZM9.5 2l1.1 2.9 2.9 1.1-2.9 1.1L9.5 10 8.4 7.1 5.5 6l2.9-1.1ZM21 .8l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8Z"/>
+  </symbol></svg>
+<div class="side">
+  <div class="tile">
+    <svg class="glyph" viewBox="0 0 26 26" aria-hidden="true"><use href="#wand"/></svg>
+    <div class="play"></div>
+    <div class="name">Pocket</div>
+  </div>
+  <p class="caption">The shortcut on your device: a tile in Shortcuts. A real run starts from the notification's link.</p>
+</div>
+<div class="card">
+  <svg class="glyph" viewBox="0 0 26 26" aria-hidden="true"><use href="#wand"/></svg>
+  <div class="play"></div>
+  <h1>This shortcut will:</h1>
+  <ul>
+    <li>Read the entry over SSH</li>
+    <li>Choose Go, Skip or Full command</li>
+    <li>Send Go or Skip over SSH</li>
+    <li>Show the result</li>
+    <li>Quick Look the full command</li>
+  </ul>
+</div>
+</body>

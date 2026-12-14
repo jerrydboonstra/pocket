@@ -1,0 +1,45 @@
+# logo.png
+
+The slim phone in the softly bulging pocket. Four model runs, then the cut-out. Images in `inputs/` are the originals with embedded metadata chunks removed (same pixels).
+
+## Step 1: first drawing (r2-a-3)
+
+- run with: codex-cli 0.169.0 with its image_gen tool; image model, size and other settings: not recovered
+- inputs: none
+
+```text
+Use the $imagegen image generation tool to make this image. A square 1:1 logo: a bold flat emblem of one sewn patch pocket, like the chest pocket of a work shirt, seen straight on and centred, filling about 65 percent of the frame. The pocket is one solid deep indigo-blue shape: straight top edge, straight vertical sides, and a bottom that comes to a shallow centred point, with gently rounded corners. A single line of thick warm cream stitches, as evenly spaced short dashes, runs just inside the two sides and the pointed bottom, and a plain folded hem band runs across the top. Rising out of the top opening of the pocket, exactly centred, is one plain bright coral-orange disc, half of it showing above the pocket edge and half hidden inside, like a sun rising or a coin peeking out. Smooth soft airbrushed light and shade on the pocket, lighter at the upper left and deeper at the lower right, with a fine paper grain. Only three colours: indigo, coral orange and cream. Shapes are big and simple so the mark still reads as a blue pocket with an orange half circle on top when shrunk to 16 pixels. Plain flat warm off-white ground filling the whole square edge to edge, no border, no frame, no rounded corners. No dots, no stipple, no halftone, no button, no flap, no shirt, no fabric around the pocket, no phone, no hand, no text, no letters, no numbers, no other objects. Save it as ./r2-a-3.png. Save the generated image as it is: no resizing, cropping or recolouring. Reply with the file path only.
+```
+
+## Step 2: check mark (r3-a3-1), edit
+
+- run with: codex-cli 0.169.0 with its image_gen tool; image model, size and other settings: not recovered
+- inputs: `inputs/r2-a-3.png`, sha256 51e86f11cd712520da6dcb3ea26f744a816c6b96cc535d728c570a8dbe23c08f
+
+```text
+Use the $imagegen image generation tool (the image_gen tool) to make a new square 1:1 logo branching from the attached image. Keep the pocket exactly as it is in the attached image: one sewn patch pocket seen straight on and centred, a solid deep indigo-blue shape with a straight top, straight vertical sides and a bottom that comes to a shallow centred point, gently rounded corners, a plain folded hem band across the top, one line of thick warm cream dashed stitches just inside the two sides and the pointed bottom, the same smooth soft airbrushed shading and fine paper grain. Change one thing only: remove the orange half disc completely, and in its place put one big chunky check mark (a tick) in bright coral orange, with thick strokes and rounded ends, standing upright and centred in the pocket opening: its lower part is hidden inside the pocket behind the hem band, and its short left arm and long right arm rise well above the pocket edge, the long arm reaching highest at the upper right. The check mark is a plain flat solid shape about as wide as two thirds of the pocket. Only three colours in the object: indigo, coral orange and cream. Shapes are big and simple so the mark still reads when shrunk to 32 pixels. Background: replace the off-white ground with a perfectly flat, uniform, pure chroma green #00FF00 background filling the whole square edge to edge, with no gradient, no vignette, no cast shadow, no ground shadow, no reflection, no border and no frame. No green or teal anywhere in the object itself. Framing: the whole object (pocket plus what sticks out of it) is centred and fills about 88 percent of the square frame in its longer direction, with a little green margin on every side; it must not touch or cross any edge of the frame. No words, no letters, no numbers, no phone, no hand, no shirt, no fabric around the pocket, no other objects. Save it as ./r3-a3-1.png. Save the generated image as it is: no resizing, cropping, recolouring or background removal. Reply with the file path only.
+```
+
+## Step 3: phone and brighter blue (r4-d1-1), edit
+
+- run with: codex-cli 0.169.0 with its image_gen tool; image model, size and other settings: not recovered
+- inputs: `inputs/r3-a3-1.png`, sha256 13e8cd531fc371d2ab9fc0e18e1d30490596f184c3c55931894097ba15f10a61
+
+```text
+Use the $imagegen image generation tool (the image_gen tool) to make a new square 1:1 logo branching from the attached image. Keep the idea, the straight-on centred view and the style of the attached image: one sewn patch pocket with a straight top, straight vertical sides and a bottom that comes to a shallow centred point, gently rounded corners, a plain folded hem band across the top, one line of thick warm cream dashed stitches just inside the two sides and the pointed bottom, smooth soft airbrushed shading and fine paper grain. Fix one: the pocket in the attached image is too dark. Repaint the pocket in a clearly lighter and brighter mid, saturated denim blue (a strong medium cobalt blue, far from navy and far from black, still strong on a white page), and give the whole pocket silhouette a clear, even, warm cream rim all round its outer edge, so the pocket stands out on a near-black page as well as on a white one. Change what sits in the pocket: remove the loose orange check mark, and in its place put one smartphone standing upright and centred in the pocket opening, seen straight on. The phone is a simple rounded rectangle with a dark charcoal body and a plain warm white screen with an even bezel; no camera, no buttons, no notch, no icons, no logo. The phone sticks well out of the pocket: more than half of its height rises above the hem band, and its lower part is hidden inside the pocket. The pocket is shorter than in the attached image so that the phone part above it takes about half of the height of the whole mark. Fix two: on the screen is one check mark (a tick) in bright coral orange, very chunky, with very thick strokes and rounded ends, filling most of the visible screen, and wholly visible above the pocket edge. The check is a plain flat solid shape with strong contrast against the white screen. Shapes are big and simple so the mark still reads when shrunk to 32 and to 16 pixels. Background: a perfectly flat, uniform, pure chroma green #00FF00 background filling the whole square edge to edge, with no gradient, no vignette, no cast shadow, no ground shadow, no reflection, no border and no frame. No green or teal anywhere in the object itself. Framing: the whole object (pocket plus what sticks out of it) is centred and nearly fills the square frame, about 88 percent of it in its longer direction, with a little green margin on every side; it must not touch or cross any edge of the frame. No words, no letters, no numbers, no brand logos, no hand, no shirt, no fabric around the pocket, no other objects. Save it as ./r4-d1-1.png. Save the generated image as it is: no resizing, cropping, recolouring or background removal. Reply with the file path only.
+```
+
+## Step 4: smaller phone, soft bulge (tw-1), edit
+
+- run with: codex-cli 0.169.0 with its image_gen tool; image model, size and other settings: not recovered
+- inputs: `inputs/r4-d1-1-raw.png`, sha256 79cf2403de80a7ab74a3151a88a9aa6f403cc933c97b2d071ad5129e1420ab06
+
+```text
+Use the $imagegen image generation tool (the image_gen tool) to edit the attached logo into a new square 1:1 image. Keep exactly: the bright mid-blue denim pocket with its cream rim and cream dashed stitching, the pointed pocket bottom, the upright phone with a dark charcoal body and cream-white screen, the chunky orange check on the screen, the same soft rendering style. Change only: make the phone smaller, about three quarters of the pocket's width, so there is a clear visible gap of pocket opening on both sides of it and it does not fill the pocket. Make the pocket bulge just a little: its front swells gently outward in the middle with softly rounded sides and a slightly bowed top hem. The orange check stays very thick and fills most of the phone screen, so it still reads when the image is tiny. The background stays a perfectly flat, uniform, pure chroma green #00FF00, edge to edge, with no gradient, no shadow and no reflection, and no green or teal anywhere in the object. The object nearly fills the frame with a little green margin on every side and touches no edge. No words or letters. Save it as ./tw-1.png. Save the generated image as it is: no resizing, cropping, recolouring or background removal. Reply with the file path only.
+```
+
+- output of step 4: `inputs/tw-1-raw.png`, sha256 5b98b02bb21196f91ca0524d5e152b1b4bde3a6876ec25980f0d13b115a4d3a1
+
+## Cut-out
+
+`scripts/cutout.py` turns the green-ground raw image into the transparent 1024x1024 file (LOW=40, HIGH=120, MARGIN=0.03). It is the script as it stands today; whether an earlier version cut the earlier rounds: not recovered. It expects `<round>-raw/` and `phone/` folders beside it and needs Pillow (version: not recovered).

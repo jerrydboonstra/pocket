@@ -1,0 +1,22 @@
+# The published repo's CI: the tests, on pull requests to main. The guard keeps it from running anywhere else.
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: CI
+    if: github.repository == 'jerrydboonstra/pocket'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false  # nothing after the checkout uses this job's token
+      - name: Tests
+        run: make test

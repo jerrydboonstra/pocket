@@ -1,0 +1,26 @@
+# The published repo's sign-off check, on pull requests to main (CONTRIBUTING.md). The guard keeps it from running anywhere else.
+name: DCO
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  dco:
+    name: DCO sign-off
+    if: github.repository == 'jerrydboonstra/pocket'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false  # nothing after the checkout uses this job's token
+          fetch-depth: 0              # the check reads every commit between the base and the head
+      - name: Every commit is signed off
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: bash tools/dco-check.sh "$BASE" "$HEAD"

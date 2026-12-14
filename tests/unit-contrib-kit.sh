@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# unit-contrib-kit.sh: the files a contributor to the published repo finds: how to contribute, how to report a security
+# problem, the issue forms, Actions updates, and the public repo's CI. Bash 3.2 compatible.
+# Usage: tests/unit-contrib-kit.sh
+set -uo pipefail
+pass=0 fail=0
+ok()  { pass=$((pass + 1)); echo "  ok    $*"; }
+bad() { fail=$((fail + 1)); echo "  FAIL  $*"; }
+cd "$(dirname "$0")/.." || exit 2
+repo=jerrydboonstra/pocket
+
+# has <file> <fixed text> <label>
+has() { if grep -qF -e "$2" "$1" 2>/dev/null; then ok "$3"; else bad "$3"; fi; }
+
+kit="CONTRIBUTING.md SECURITY.md .github/ISSUE_TEMPLATE/bug_report.yml .github/ISSUE_TEMPLATE/idea.yml
+.github/ISSUE_TEMPLATE/config.yml .github/dependabot.yml .github/workflows/tests.yml
+.github/workflows/dco.yml tools/dco-check.sh tests/unit-dco-check.sh"
+
+echo "== each file is there"
+for f in $kit; do
+  if [ -s "$f" ]; then ok "$f"; else bad "$f is missing or empty"; fi
+done
+
+echo "== what they say"
+# shellcheck disable=SC2016 # the backticks are the text searched for
+has CONTRIBUTING.md '`make test`' "CONTRIBUTING says how to run the tests"
+has CONTRIBUTING.md 'Apache License 2.0' "CONTRIBUTING names the license"
+has CONTRIBUTING.md '(SECURITY.md)' "CONTRIBUTING sends security reports to SECURITY.md"
+has SECURITY.md 'private vulnerability reporting' "SECURITY names private vulnerability reporting"
+has SECURITY.md "$repo" "SECURITY names the public repo"
+has .github/ISSUE_TEMPLATE/config.yml 'blank_issues_enabled: false' "blank issues are off"
+has .github/ISSUE_TEMPLATE/config.yml "https://github.com/$repo/security/advisories/new" "the contact link goes to the advisories"
+eco=$(sed -n 's/^[[:space:]]*-\{0,1\}[[:space:]]*package-ecosystem:[[:space:]]*//p' .github/dependabot.yml 2>/dev/null)
+if [ "$eco" = github-actions ]; then ok "dependabot watches Actions only"; else bad "dependabot's ecosystems: $eco"; fi
+
+echo "== the review rules"
+n=$(cat REVIEW.md 2>/dev/null | wc -l | tr -d ' ')
+if [ -s REVIEW.md ] && [ "$n" -le 40 ]; then ok "REVIEW.md is there, at most 40 lines"; else bad "REVIEW.md is missing or over 40 lines: $n"; fi
+if [ -f dev-only.txt ] && grep -qxF -e REVIEW.md dev-only.txt; then bad "REVIEW.md is on dev-only.txt"; else ok "REVIEW.md is in the export"; fi
+
+echo "== the public CI"
+w=.github/workflows/tests.yml
+has "$w" 'name: CI' "it is named CI"
+# the published copy's Makefile keeps the test target
+has "$w" "if: github.repository == '$repo'" "its job runs only on the public repo"
+has "$w" 'run: make test' "it runs the tests"
+has "$w" 'contents: read' "it can only read"
+if grep -q 'pull_request:' "$w" 2>/dev/null && ! grep -qE '^[[:space:]]*(push|pull_request_target):' "$w" 2>/dev/null; then
+  ok "it runs on pull requests, not on push or pull_request_target"
+else bad "its triggers are wrong"; fi
+
+has "$w" '    name: CI' "the check it posts is named CI"
+
+has CONTRIBUTING.md '## Sign off each commit (DCO)' "CONTRIBUTING has the sign-off section"
+has CONTRIBUTING.md '(https://developercertificate.org)' "it links the certificate"
+# shellcheck disable=SC2016 # the text searched for, unexpanded
+has CONTRIBUTING.md '`git commit -s`' "it says how to sign"
+# shellcheck disable=SC2016 # the text searched for, unexpanded
+has CONTRIBUTING.md '`git rebase --signoff <base>`' "and how to add a missing line"
+
+echo "== the sign-off check"
+d=.github/workflows/dco.yml
+has "$d" 'name: DCO' "it is named DCO"
+has "$d" '    name: DCO sign-off' "the check it posts is named DCO sign-off"
+has "$d" "if: github.repository == '$repo'" "its job runs only on the public repo"
+has "$d" 'contents: read' "it can only read"
+has "$d" 'persist-credentials: false' "it keeps no credential"
+has "$d" 'fetch-depth: 0' "it fetches the whole history"
+# shellcheck disable=SC2016 # the text searched for, unexpanded
+has "$d" 'BASE: ${{ github.event.pull_request.base.sha }}' "the base id comes through env"
+# shellcheck disable=SC2016 # the text searched for, unexpanded
+has "$d" 'HEAD: ${{ github.event.pull_request.head.sha }}' "the head id comes through env"
+# shellcheck disable=SC2016 # the text searched for, unexpanded
+has "$d" 'run: bash tools/dco-check.sh "$BASE" "$HEAD"' "it runs the script"
+if grep -q 'pull_request:' "$d" 2>/dev/null && ! grep -qE '^[[:space:]]*(push|pull_request_target):' "$d" 2>/dev/null; then
+  ok "it runs on pull requests, not on push or pull_request_target"
+else bad "its triggers are wrong"; fi
+
+echo "== the kit is published"
+# dev-only.txt is in the dev repo alone; in a published copy there is nothing to check
+if [ -f dev-only.txt ]; then
+  for f in $kit tests/unit-contrib-kit.sh; do
+    if grep -qxF -e "$f" dev-only.txt; then bad "$f is on dev-only.txt"; else ok "$f is not on dev-only.txt"; fi
+  done
+  has dev-only.txt '.github/workflows/check.yml' "the dev CI stays on dev-only.txt"
+fi
+
+echo "$pass passed, $fail failed"
+[ "$fail" = 0 ]

@@ -1,0 +1,31 @@
+name: Bug report
+description: pocket crashed, hung, or did something other than what you asked.
+labels: [bug]
+body:
+  - type: textarea
+    id: ran
+    attributes:
+      label: What you ran
+      description: "The pocket command, or what you tapped on the device."
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened
+      description: "The message or the result. Remove anything private, such as host names, user names, keys or paths."
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: versions
+    attributes:
+      label: Versions
+      description: "The pocket version (the VERSION file of the checkout you installed from), the computer's operating system and bash version (`bash --version`), and the device's iOS or iPadOS version."
+    validations:
+      required: true
