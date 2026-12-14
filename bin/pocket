@@ -1324,20 +1324,27 @@ verb_run() {
     cat >&7 || : > "$work/cut"
     exec cat 7>&- ) > /dev/null 2>&1 &
   writer=$!
+  # How the run ended is one claim on $work/ended, made with noclobber (an exclusive create, as take_lock): "exited" by
+  # the command's own shell the moment the command ends, "limit" by the watchdog before it stops anything. The first
+  # wins, so a command that ends on its own just before the limit keeps its exit code, and one the watchdog reached is
+  # reported stopped whatever code it then exits with (a TERM it traps included).
   ( exec 7>&- 8<&-
     cd "$HOME" || exit 1
     export PATH="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$HOME/.local/bin"   # last: nothing that resolves today changes; tools you installed there are found
-    exec "$script_bash" -c "$text" ) < /dev/null > "$work/pipe" 2>&1 &   # the bytes in memory, hashed above; stdin is empty so no command can eat a later line
+    trap : TERM                                     # waits out the watchdog's TERM; the command gets the default action
+    "$script_bash" -c "$text"; rc=$?                # the bytes in memory, hashed above; stdin is empty so no command can eat a later line
+    set -C; { echo exited > "$work/ended"; } 2>/dev/null
+    exit "$rc" ) < /dev/null > "$work/pipe" 2>&1 &
   pid=$!
   set +m
   echo "$pid" > "$RUN_DIR/$id.pgid"
   ( exec 7>&- 8<&-
-    sleep "$LIMIT"; [ -e "$work/finished" ] && exit 0
-    : > "$work/timedout"; kill -TERM -- "-$pid" 2>/dev/null; sleep "$GRACE"; kill -KILL -- "-$pid" 2>/dev/null ) 2>/dev/null &
+    sleep "$LIMIT"; set -C; { echo limit > "$work/ended"; } 2>/dev/null || exit 0
+    kill -TERM -- "-$pid" 2>/dev/null; sleep "$GRACE"; kill -KILL -- "-$pid" 2>/dev/null ) 2>/dev/null &
   watchdog=$!
   disown "$watchdog" 2>/dev/null
   { wait "$pid"; rc=$?; } 2>/dev/null           # the shell reports a killed job on stderr; a timeout is not an error here
-  : > "$work/finished"
+  ( set -C; echo exited > "$work/ended" ) 2>/dev/null   # a shell that never claimed (killed, or its parent killed) ends the race here
   pkill -P "$watchdog" 2>/dev/null; kill "$watchdog" 2>/dev/null
   kill -KILL -- "-$pid" 2>/dev/null                 # anything the command left behind
   # The writer ends by itself at end of file. A process that left the command's group may still hold the pipe, so give
@@ -1345,7 +1352,7 @@ verb_run() {
   for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$writer" 2>/dev/null || break; sleep 0.1; done
   { kill -KILL -- "-$writer"; wait "$writer"; } 2>/dev/null
   cut=no; [ -e "$work/cut" ] && cut=yes
-  timed=no; [ -e "$work/timedout" ] && { timed=yes; rc=124; }
+  timed=no; [ "$(cat "$work/ended" 2>/dev/null)" = limit ] && { timed=yes; rc=124; }
   if [ "$rc" -eq 0 ]; then status=done; else status=failed; fi
   { redact <&8 | head -c "$MAX_OUT"
     [ "$cut" = yes ] && printf '\n[output cut at %s MB]\n' $((MAX_RAW_KB / 1024))

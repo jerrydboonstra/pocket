@@ -332,6 +332,30 @@ own=$(ask $'exit 124\n'); ownh=$(hashof "$own")
 out=$(tap "run $own $ownh")
 check "a command that exits 124 by itself is not called stopped" "$(grep -c 'run limit' <<<"$out")" 0
 check "and a run under the limit reads as before" "$(grep -c -x -E 'What: .*: ran \(exit 124\)' <<<"$out")" 1
+# a command the limit reached is stopped even when it traps TERM and exits 0
+tt=$(ask $'trap "exit 0" TERM\nsleep 30 & wait\n'); tth=$(hashof "$tt")
+out=$(POCKET_RUN_LIMIT=1 tap "run $tt $tth")
+check "a command that traps TERM and exits 0 at the limit: status failed, exit 124" "$(grep -E -x 'status failed|exit 124' <<<"$out" | tr '\n' ' ')" "status failed exit 124 "
+check "and it reads as stopped" "$(grep -c -x -F 'Do: stopped at the run limit (1 s), not finished: run it from a terminal' <<<"$out")" 1
+# a command that ignores TERM is ended by the KILL after kill_grace, with its whole process group
+it=$(ask $'trap "" TERM\nsleep 30\n'); ith=$(hashof "$it")
+start=$SECONDS
+out=$(POCKET_RUN_LIMIT=1 tap "run $it $ith")
+check "a command that ignores TERM is killed after the grace" "$(( SECONDS - start < 6 ))" 1
+check "and reads as stopped: status failed, exit 124" "$(grep -E -x 'status failed|exit 124' <<<"$out" | tr '\n' ' ')" "status failed exit 124 "
+check "and nothing is left in its process group" "$(pgrep -g "$(cat "$T/state/run/$it.pgid")" 2>/dev/null | wc -l | tr -d ' ')" 0
+# a command that ends on its own before the limit keeps its exit code, even when pocket only sees it end after the
+# limit: pocket is held (SIGSTOP) from just after the command starts until well after the limit, so the watchdog
+# wakes first. The margins are seconds (ends at 1 s, limit 3 s, held until 4.5 s), not a timing race.
+he=$(ask $'sleep 1\necho ended-by-itself\nexit 3\n'); heh=$(hashof "$he")
+POCKET_RUN_LIMIT=3 SSH_ORIGINAL_COMMAND="run $he $heh" SSH_CONNECTION="1.2.3.4 5 6.7.8.9 22" "$pocket" --door > "$T/held.out" 2>&1 &
+held=$!
+for _ in $(seq 100); do [ -s "$T/state/run/$he.pgid" ] && break; sleep 0.05; done
+kill -STOP "$held"; sleep 4.5; kill -CONT "$held"; wait "$held"
+out=$(cat "$T/held.out")
+check "a command that ended before the limit, seen after it: status failed, its own exit 3" "$(grep -E -x 'status failed|exit 3' <<<"$out" | tr '\n' ' ')" "status failed exit 3 "
+check "and it is not called stopped" "$(grep -c 'run limit' <<<"$out")" 0
+check "and its output is kept whole" "$(grep -c -x 'ended-by-itself' <<<"$out")" 1
 bg=$(ask $'sleep 60 &\necho launched\n'); bgh=$(hashof "$bg")
 tap "run $bg $bgh" >/dev/null
 check "a background child is cleaned up at exit" "$(pgrep -g "$(cat "$T/state/run/$bg.pgid")" 2>/dev/null | wc -l | tr -d ' ')" 0
