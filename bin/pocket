@@ -1239,6 +1239,9 @@ verb_copy() {
   reason=$(printf '%s' "$text" | text_problem) && refuse "$reason"
   reason=$(printf '%s' "$text" | blank_run_problem) && refuse "$reason"
   if printf '%s' "$text" | holds_secret; then refuse "the command text looks like it holds a secret"; fi
+  # The clipboard gets the text without its trailing newlines (--cwd's closing fi has one): pasted into a shell without
+  # bracketed paste, a last newline would run the command before it could be read. You press Return yourself.
+  while [[ $text == *$'\n' ]]; do text=${text%$'\n'}; done
   if [ "$st" = handed ]; then
     # No lock or status write: preserve the first copy time and never restore a withdrawn entry.
     [ "$(status_of "$1")" = handed ] || refuse_handled "$1"

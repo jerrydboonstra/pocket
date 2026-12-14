@@ -153,6 +153,7 @@ from test:asker on run-item
 $stored"
     copied=$(tap "copy $c")
     check "cwd '$folder': Copy matches stored command" "$copied" "$stored"
+    check "cwd '$folder': Copy ends at the closing fi, with no newline" "$(tap "copy $c" | tail -c 3 | od -An -c | tr -d ' ')" '\nfi'
     check "cwd '$folder': nothing executed while queuing or copying" "$([ -e "$T/pasted" ] && echo ran || echo no)" no
     (cd "$T" && bash -c "$copied")
     check "cwd '$folder': pasted command reaches the folder" "$(cat "$T/pasted")" "$(cd "$folder" && pwd -P)"
@@ -345,7 +346,9 @@ fi
 # A copied handoff has no expiry, and re-copy never replaces the first copy's timestamp or lock.
 recopy=$(handoff "touch '$T/ran/recopy'"$'\n\n')
 tap "copy $recopy" > "$T/first-copy"
-check 'the first copy preserves trailing newline bytes' "$(cmp -s "$T/first-copy" "$T/state/run/$recopy.cmd" && echo same)" same
+printf '%s' "touch '$T/ran/recopy'" > "$T/want-copy"   # the stored text without its trailing newlines: a paste never runs itself
+check 'the first copy is the text without its trailing newlines' "$(cmp -s "$T/first-copy" "$T/want-copy" && echo same)" same
+check 'the stored text keeps them' "$(tail -c 2 "$T/state/run/$recopy.cmd" | od -An -c | tr -d ' ')" '\n\n'
 touch -t 200001010101 "$T/state/run/$recopy.status"
 chmod u+w "$T/state/run/$recopy.meta"
 sed -i.bak "s/^created .*/created $(( $(date +%s) - 14460 ))/" "$T/state/run/$recopy.meta"
@@ -353,7 +356,7 @@ recopy_mtime=$(stat -c %Y "$T/state/run/$recopy.status" 2>/dev/null || stat -f %
 recopy_at=$(date -r "$T/state/run/$recopy.status" +%H:%M)
 tap "copy $recopy" > "$T/recopy.out" 2> "$T/recopy.err"; rc=$?
 check 'a copied handoff older than four hours copies again' "$rc" 0
-check 're-copy preserves trailing newline bytes' "$(cmp -s "$T/recopy.out" "$T/state/run/$recopy.cmd" && echo same)" same
+check 're-copy is the same text, without trailing newlines' "$(cmp -s "$T/recopy.out" "$T/want-copy" && echo same)" same
 check 're-copy says when it was first copied' "$(cat "$T/recopy.err")" "Copied before at $recopy_at"
 check 're-copy preserves the first copy mtime' "$(stat -c %Y "$T/state/run/$recopy.status" 2>/dev/null || stat -f %m "$T/state/run/$recopy.status")" "$recopy_mtime"
 check 're-copy leaves its original lock in place' "$([ -e "$T/state/run/$recopy.lock" ] && echo yes)" yes
