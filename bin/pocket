@@ -658,9 +658,10 @@ deny_file_word() {  # a command word; 0 when a deny file entry's first word star
 
 # A line ending in an odd number of backslashes goes on to the next: bash drops that backslash and the line break. Without
 # this the checks, which drop backslashes, would read the two halves as two commands.
-# bash does not continue a comment, so joining one would glue the next command's first word to it and hide it. Which "#"
-# starts a comment is not worked out: any "#" has the lines checked both ways.
-# debt: a continued prune push in a text with a "#" is refused, and a quoted heredoc is joined where bash would not
+# bash does not continue a comment or a quoted heredoc's lines, its end line included (<<'E\' ends at a line E\), so
+# joining one would glue the next command's first word to it and hide it. Neither is worked out: the lines are always
+# checked both ways, which can only refuse more.
+# debt: a prune push whose branch is on a continued line is refused (its first line alone names no branch)
 join_lines() {  # text; prints it with its continued lines joined
   local line tail
   while IFS= read -r line || [ -n "$line" ]; do
@@ -675,7 +676,7 @@ deny_problem() {  # reads the text on stdin; prints the reason and returns 0 whe
   local -a w
   whole=$(cat; printf x); whole=${whole%x}
   t=$(join_lines "$whole")   # first, so every check below sees the lines bash would run
-  [[ $whole != *'#'* ]] || t=$t$'\n'$whole
+  t=$t$'\n'$whole
   s=$t
   for c in "'" '"' '\'; do s=${s//"$c"/}; done
   home_re=${HOME//./\\.}

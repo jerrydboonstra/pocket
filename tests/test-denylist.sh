@@ -162,10 +162,16 @@ refused "force push" $'git push origin x \\\n--force'
 refused "sudo" $'su\\\ndo ls'
 # shellcheck disable=SC2088 # the tilde is the text under test, not a path to expand
 refused "~/.claude" $'ls \x7e/.cla\\\nude'
-allowed $'git push --prune origin \\\nfeature/x' "stub git push --prune origin feature/x"
+allowed $'git push \\\norigin topic' "stub git push origin topic"
+# the first line is also read alone, where this prune push names no branch: a false refusal, kept as a cost
+refused "delete of main" $'git push --prune origin \\\nfeature/x'
 # bash does not continue a comment, so the next line's command is still checked on its own
 refused "sudo" $'echo hi # x\\\nsudo ls'
 refused "delete of main" $'echo hi # x\\\ngit push --delete origin main'
+# nor the end line of a quoted heredoc: a delimiter may end in a backslash, and the line after it is a command
+refused "sudo" $'cat <<\'E\\\' >/dev/null\nE\\\nsudo ls'
+refused "recursive rm outside scratch" $'cat <<\'E\\\' >/dev/null\nE\\\nrm -r '"$T/ran"
+refused "sudo" $'cat <<\'E\\\'\nx\nE\\\nsudo -n true'
 # two backslashes are one literal backslash, so the line does not continue and this prune push names no branch
 refused "delete of main" $'git push --prune origin \\\\\nfeature/x'
 # 2e: the remote is not a branch
