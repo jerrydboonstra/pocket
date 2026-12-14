@@ -335,6 +335,18 @@ check "and a run under the limit reads as before" "$(grep -c -x -E 'What: .*: ra
 bg=$(ask $'sleep 60 &\necho launched\n'); bgh=$(hashof "$bg")
 tap "run $bg $bgh" >/dev/null
 check "a background child is cleaned up at exit" "$(pgrep -g "$(cat "$T/state/run/$bg.pgid")" 2>/dev/null | wc -l | tr -d ' ')" 0
+# a run gets the caller's umask and LC_ALL back, and none of the door's ssh session variables, so pocket works inside it
+envtext=$'umask\necho "LC_ALL=${LC_ALL-unset}"\nenv | grep -c -E \'^SSH_(ORIGINAL_COMMAND|CONNECTION|CLIENT|TTY)=\'\n'"\"$pocket\" state"$'\n'
+en=$(ask "$envtext"); enh=$(hashof "$en")
+out=$(umask 027; unset LC_ALL; SSH_CLIENT="1.2.3.4 5 22" SSH_TTY=/dev/ttys009 tap "run $en $enh")
+check "a run has the caller's umask, not pocket's" "$(sed -n '/^--- output$/{n;p;}' <<<"$out")" 0027
+check "a run has no LC_ALL when the caller had none" "$(grep -c -x 'LC_ALL=unset' <<<"$out")" 1
+check "a run has no ssh session variables" "$(sed -n '/^--- output$/{n;n;n;p;}' <<<"$out")" 0
+check "pocket works inside a tapped run" "$(sed -n '/^--- output$/{n;n;n;n;p;}' <<<"$out" | grep -c -E '^(none|on|off)')" 1
+en2=$(ask "$envtext"); en2h=$(hashof "$en2")
+out=$(umask 022; LC_ALL=POSIX tap "run $en2 $en2h")
+check "a run has the caller's umask (022)" "$(sed -n '/^--- output$/{n;p;}' <<<"$out")" 0022
+check "a run has the caller's LC_ALL" "$(grep -c -x 'LC_ALL=POSIX' <<<"$out")" 1
 # the run starts in $HOME with a Homebrew PATH
 pe=$(ask $'pwd; echo $PATH\n'); peh=$(hashof "$pe")
 check "runs from HOME" "$(tap "run $pe $peh" | sed -n 8p)" "$HOME"
