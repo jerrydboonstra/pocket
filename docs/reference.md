@@ -131,7 +131,7 @@ pocket refuses some commands even if you would approve them, both when they are 
 - a recursive `rm` outside the scratch folders;
 - `sudo`;
 - a command that stops for a typed password: `security unlock-keychain` (even with `-p`, which would store the password), `passwd`, `su`, and `ssh-add` loading keys with no key file. `ssh-add -d`, `-l`, `-L` and `-D` are queued, and so is a named key file, even one with a passphrase; lock and unlock flags (`-x` and `-X`, including clusters such as `-dx`) are refused, with or without a key file;
-- anything naming `~/.claude` (Claude Code's own settings folder);
+- anything naming `~/.claude` (Claude Code's own settings folder), including a relative `.claude`, `~+/.claude` or `~<user>/.claude`: a run starts in your home folder, so a project's own `.claude` folder is refused too;
 - `op` (the 1Password CLI), which asks for approval at the computer;
 - `rm -rf /` or your home folder, `mkfs`, `diskutil` erase commands, `dd if=`, and `chmod -R 777 /`.
 

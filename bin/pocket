@@ -680,7 +680,10 @@ deny_problem() {  # reads the text on stdin; prints the reason and returns 0 whe
   s=$t
   for c in "'" '"' '\'; do s=${s//"$c"/}; done
   home_re=${HOME//./\\.}
-  local claude_re="(~|\\\$HOME|\\\$\\{HOME\\}|$home_re)/\\.claude([^A-Za-z0-9._-]|\$)"
+  # .claude as a path component: a run starts in the home folder, so a relative .claude, ./.claude or x/../.claude is
+  # ~/.claude too, and so is ~+/.claude or ~<user>/.claude. A project's own .claude folder is refused with it.
+  local claude_re="(^|[[:space:];&|(){}=:<>,\`!]|/\\.\\./|~[A-Za-z0-9._+-]*/|\\\$HOME/|\\\$\\{HOME\\}/|$home_re/)(\\.\\.?/)*"
+  claude_re+="\\.claude([^A-Za-z0-9._-]|\$)"
   if [[ $t =~ $claude_re || $s =~ $claude_re ]]; then echo "~/.claude"; return 0; fi
   if [[ $s =~ $git_re && $s =~ $push_re ]] && long_brace_word "$s"; then
     echo "brace word over $BRACE_CUTOFF characters in a push: too long to check"; return 0
