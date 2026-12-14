@@ -1231,14 +1231,14 @@ verb_text() { local text; need_id "$1"; entry_exists "$1"; still_shown "$1"; rea
 verb_copy() {
   local text reason st
   need_id "$1"; entry_exists "$1"
-  is_handoff "$1" || refuse "copy takes a handoff; Go runs an ask"
+  is_handoff "$1" || refuse_tap "copy takes a handoff; Go runs an ask"
   st=$(status_of "$1")                             # only a pending handoff can expire
   refuse_ended "$1" "$st"
   case $st in pending|handed) ;; *) refuse_handled "$1" ;; esac
   read_text "$1"   # checked before the lock, as run does, so a refusal leaves the entry free for Skip
-  reason=$(printf '%s' "$text" | text_problem) && refuse "$reason"
-  reason=$(printf '%s' "$text" | blank_run_problem) && refuse "$reason"
-  if printf '%s' "$text" | holds_secret; then refuse "the command text looks like it holds a secret"; fi
+  reason=$(printf '%s' "$text" | text_problem) && refuse_tap "$reason"
+  reason=$(printf '%s' "$text" | blank_run_problem) && refuse_tap "$reason"
+  if printf '%s' "$text" | holds_secret; then refuse_tap "the command text looks like it holds a secret"; fi
   if [ "$st" = handed ]; then
     # No lock or status write: preserve the first copy time and never restore a withdrawn entry.
     [ "$(status_of "$1")" = handed ] || refuse_handled "$1"
@@ -1286,13 +1286,13 @@ verb_run() {
   if is_handoff "$id"; then refuse_go_on_handoff "$id"; fi
   [ "$(status_of "$id")" = pending ] || report_handled "$id"     # status_of marks a stale entry expired before the age check below sees it
   created=$(meta_get "$id" created)
-  [[ $created =~ ^[0-9]+$ ]] || refuse "the entry has no creation time"
+  [[ $created =~ ^[0-9]+$ ]] || refuse_tap "the entry has no creation time"
   [ $(( $(date +%s) - created )) -le "$MAX_AGE" ] || refuse_tap "$EXPIRED"
   read_text "$id"                                   # the bytes that are hashed are the bytes that run
-  reason=$(printf '%s' "$text" | text_problem) && refuse "$reason"
-  reason=$(printf '%s' "$text" | blank_run_problem) && refuse "$reason"
+  reason=$(printf '%s' "$text" | text_problem) && refuse_tap "$reason"
+  reason=$(printf '%s' "$text" | blank_run_problem) && refuse_tap "$reason"
   actual=$(printf '%s' "$text" | sha)
-  [ "$actual" = "$given" ] || refuse "the hash does not match the text on file"
+  [ "$actual" = "$given" ] || refuse_tap "the hash does not match the text on file"
   take_lock "$id" || report_handled "$id"
   [ "$(status_of "$id")" = pending ] || report_handled "$id"
   if reason=$(printf '%s' "$text" | deny_problem); then   # again here: the entry may have been edited since ask

@@ -444,6 +444,13 @@ refp "$bl"
 blh=$(shasum -a 256 < "$T/state/run/$bl.cmd" | cut -d' ' -f1)
 check "run refuses a rewritten entry with 7 blank lines" "$(tap "run $bl $blh" >/dev/null 2>&1; echo $?)" 2
 check "the blank-run text did not run" "$([ -e "$T/ran/bl-evil" ] && echo ran || echo clean)" clean
+# run's refusals are read on the phone: one sentence, no verb list under it
+check "a blank-run refusal is one line for the phone" "$(said "run $bl $blh" | wc -l | tr -d ' '):$(said "run $bl $blh" | grep -c '^verbs:')" 1:0
+wh=$(ask "touch $T/ran/wh"); check "a wrong hash reads as one sentence" "$(said "run $wh $(printf '0%.0s' {1..64})")" "pocket: the hash does not match the text on file"
+chmod u+w "$T/state/run/$wh.meta"; sed 's/^created .*/created soon/' "$T/state/run/$wh.meta" > "$T/meta.nc"; cat "$T/meta.nc" > "$T/state/run/$wh.meta"
+check "an entry with no creation time reads as one sentence" "$(said "run $wh $(hashof "$wh")")" "pocket: the entry has no creation time"
+check "and its exit is still 2" "$(tap "run $wh $(hashof "$wh")" >/dev/null 2>&1; echo $?)" 2
+check "neither ran" "$([ -e "$T/ran/wh" ] && echo ran || echo clean)" clean
 # 7: invisible and direction-changing Unicode is refused at ask and at run; ordinary non-ASCII is not
 for u in 'c2 80:U+0080' 'c2 85:U+0085 NEL' 'c2 9b:U+009B CSI' 'c2 9f:U+009F' 'd8 9c:U+061C' 'e2 80 8b:U+200B' 'e2 80 8e:U+200E' 'e2 80 8f:U+200F' 'e2 80 a8:U+2028' 'e2 80 a9:U+2029' 'e2 80 aa:U+202A' 'e2 80 ae:U+202E override' 'e2 81 a0:U+2060' 'e2 81 a6:U+2066' 'e2 81 a9:U+2069' 'ef bb bf:U+FEFF'; do
   bytes=${u%%:*}; name=${u#*:}

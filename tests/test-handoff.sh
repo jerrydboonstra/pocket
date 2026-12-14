@@ -131,6 +131,17 @@ chmod u+w "$T/state/run/$b.cmd"; printf 'echo b\n\n\n\n\n\n\n\necho c' > "$T/sta
 check "copy refuses an edited entry with more than 5 blank lines in a row (exit 2)" "$(tap "copy $b" >/dev/null 2>&1; echo $?)" 2
 check "it is still pending too" "$(st "$b")" pending
 check "nothing ran" "$(ranfiles)" 0
+# copy's refusals are read on the phone: one sentence, no verb list under it
+said() { { tap "$1" >/dev/null; } 2>&1; }
+check "copy on an ask reads as one sentence" "$(said "copy $a")" "pocket: copy takes a handoff; Go runs an ask"
+e2=$(handoff "echo edited")
+chmod u+w "$T/state/run/$e2.cmd"; printf 'echo a\033[2Kb' > "$T/state/run/$e2.cmd"; refp "$e2"
+check "copy's control-character refusal is one line, no verb list" "$(said "copy $e2" | wc -l | tr -d ' '):$(said "copy $e2" | grep -c '^verbs:')" 1:0
+check "copy's blank-run refusal is one line, no verb list" "$(said "copy $b" | wc -l | tr -d ' '):$(said "copy $b" | grep -c '^verbs:')" 1:0
+k=$(handoff "echo secret")
+chmod u+w "$T/state/run/$k.cmd"; printf 'echo ghp_%s' "$(printf 'a%.0s' $(seq 36))" > "$T/state/run/$k.cmd"; refp "$k"
+check "copy's secret refusal reads as one sentence" "$(said "copy $k")" "pocket: the command text looks like it holds a secret"
+check "and copies nothing" "$(tap "copy $k" 2>/dev/null | wc -c | tr -d ' ')" 0
 
 # 9: --cwd stores the quoted prefix before the command, so Full and Copy agree. Pasting it from a different folder
 # reaches the requested folder; shell syntax in a folder name is literal, and a failed cd never runs the command.
