@@ -1,0 +1,1728 @@
+#!/usr/bin/env bash
+# pocket: an "I'm on my phone" flag, a run queue you approve from your phone, and the one door the device's ssh key opens.
+# From a shell, sessions use `pocket on|off|state|ask|withdraw|show|result|key|shortcut|where|push|version`. Run by sshd as the forced command of the device
+# key, it reads $SSH_ORIGINAL_COMMAND instead and allows only `on|off|state|show|card|full|hash|text|run|skip|copy`. The verb lists
+# are closed: anything else exits 2 with the list. Input never reaches a shell: the verb is matched against fixed words,
+# ids and hashes must match a strict pattern, and a queued command's text never comes in over ssh: it sits in a file on
+# this computer, and the device sends back only the hash of what it saw on screen. Settings: lib/config.sh.
+set -u
+set -f
+umask 077
+export LC_ALL=C
+
+SSH_VERBS="on off state show card full hash text run skip copy"
+LOCAL_VERBS="on off state ask withdraw show result key shortcut where push version"
+POCKET_VERSION=    # install.sh writes the version here in the installed copy; a checkout reads its VERSION file
+MAX_TEXT=2000          # bytes; a longer command cannot be read whole on a phone
+MAX_AGE=14400          # seconds an entry can wait for its tap (4 hours)
+MAX_OUT=65536          # bytes of output kept
+MAX_RAW_KB=8192        # KB of raw output a run stores before it is redacted and cut to MAX_OUT; the rest is read and discarded
+WHO_RE='^[A-Za-z0-9:._-]{1,64}$'   # a session name
+LABEL_RE='^[A-Za-z0-9-]{1,12}$'    # an answer label, such as 321a
+TITLE_WHY=80           # characters of the why in a notification's title; the card and show have it whole
+BUTTONS='Go runs it · Skip drops it'
+HANDOFF_BUTTONS='Copy puts it on your clipboard · Skip drops it'   # a handoff: Go never runs it, you paste it
+HANDOFF_NEEDS='Needs the current Pocket Shortcut'   # a handoff's push says so: an older Shortcut offers Go, which refuses it
+OLD_SHORTCUT='This needs the current Pocket Shortcut: update it (see docs/phone.md, Replacing a shortcut).'
+
+# Everything the config sets, called once it has loaded and before any verb runs.
+# With notify=command a new entry is announced by notify_command on notify_host, over ssh from this computer. It gets title, message, priority,
+# url, url title and the word html as six arguments. The title is plain text: the mark, the label and --does, or --why
+# with none. The message is html: --why in bold under a --does title, then what Go and Skip do, then the asker, item and
+# time; never the command text. The data goes to the remote command on stdin, one line each,
+# with a unit separator (\037) for each newline in the message; the remote command string holds only the configured path,
+# quoted for the remote shell, so no data is ever parsed as shell. notify=pushover sends the same fields through `pocket push`:
+# on notify_host when one is set, so the keys are read and used there and never cross the link, else on this computer.
+use_config() {
+  STATE_DIR=$cfg_state_dir
+  FLAG=$STATE_DIR/flag
+  RUN_DIR=$STATE_DIR/run
+  LIMIT=$cfg_run_limit          # seconds a run may take
+  GRACE=$cfg_kill_grace         # seconds between TERM and KILL
+  SCRATCH_PREFIXES=$cfg_scratch_prefixes
+  NOTIFY_SSH=${POCKET_NOTIFY_SSH:-${PHONE_NOTIFY_SSH:-ssh}}      # test hooks; sessions that call ask set them at their own risk
+  NOTIFY_LIMIT=${POCKET_NOTIFY_LIMIT:-${PHONE_NOTIFY_LIMIT:-40}} # seconds before the send is abandoned
+  # shellcheck disable=SC2016 # the remote shell expands these, not this one
+  local read_fields='IFS= read -r t; IFS= read -r m; IFS= read -r p; IFS= read -r u; IFS= read -r ut; m=${m//$'\''\037'\''/$'\''\n'\''}'
+  local remote_program
+  # shellcheck disable=SC2154,SC2016 # cfg_ names are set by lib/config.sh; the remote shell expands $HOME
+  if [ "$cfg_notify" = pushover ]; then
+    remote_program='"$HOME/.local/bin/pocket" push'    # where install.sh puts it; the remote shell expands $HOME
+  else
+    remote_program=$(printf '%q' "$cfg_notify_command")
+  fi
+  # shellcheck disable=SC2016 # the remote shell expands these, not this one
+  NOTIFY_REMOTE="$read_fields"'; exec '"$remote_program"' "$t" "$m" "$p" "$u" "$ut" html'
+}
+
+mode=local
+verbs=$LOCAL_VERBS
+
+refuse() {
+  echo "pocket: $1" >&2
+  echo "verbs: $verbs" >&2
+  exit 2
+}
+# For a refused tap (including copy on a handled entry), an expired or gone entry, or a bad id or hash: read in an alert on the phone, so its one
+# sentence with no verb list under it. A shell's `show` or `result` of such an entry says the same.
+refuse_tap() {
+  echo "pocket: $1" >&2
+  exit 2
+}
+# For `withdraw` and `ask --replaces` on an entry they may not end: one line, exit 1, nothing queued or ended.
+refuse_end() {
+  echo "pocket: $1" >&2
+  exit 1
+}
+
+sha() { if command -v shasum >/dev/null 2>&1; then shasum -a 256 | cut -d' ' -f1; else sha256sum | cut -d' ' -f1; fi; }
+
+# Check both state directories before any verb that can write, including views that mark entries expired.
+# Missing directories are left for the verb to create. Only these paths are checked, not their parents.
+check_state_dirs() {
+  local dir reason
+  for dir in "$STATE_DIR" "$RUN_DIR"; do
+    # A trailing slash must not hide a symlink at the state directory itself.
+    while [[ $dir == */ && $dir != / ]]; do dir=${dir%/}; done
+    reason=
+    if [ -L "$dir" ]; then reason="is a symbolic link"
+    elif [ -e "$dir" ]; then
+      if [ ! -d "$dir" ]; then reason="is not a directory"
+      # tests/unit-state-dir.sh stubs this exact test -O call to cover foreign ownership without privileges.
+      elif ! test -O "$dir"; then reason="is not owned by you"
+      fi
+    fi
+    if [ -n "$reason" ]; then
+      _pocket_warn "unsafe state directory: $dir $reason"
+      exit 2
+    fi
+  done
+}
+
+# ---- the flag: two lines, on or off, then the epoch seconds when it was set ----
+set_flag() {
+  mkdir -p "$STATE_DIR" || exit 1
+  chmod 700 "$STATE_DIR" 2>/dev/null
+  local tmp
+  tmp=$(mktemp "$STATE_DIR/flag.XXXXXX") || exit 1
+  printf '%s\n%s\n' "$1" "$(date +%s)" > "$tmp" && mv "$tmp" "$FLAG" || exit 1
+}
+verb_on() { set_flag on; echo "on 0s"; }
+verb_off() { set_flag off; echo "off 0s"; }
+verb_state() {
+  local value set_at
+  [ -r "$FLAG" ] || { echo none; return; }
+  { read -r value; read -r set_at; } < "$FLAG"
+  case $value in on|off) ;; *) echo none; return ;; esac
+  case $set_at in ''|*[!0-9]*) echo none; return ;; esac
+  echo "$value $(( $(date +%s) - set_at ))s"
+}
+
+# ---- where: is the user likely at this computer or on the phone? One line, `phone`, `here` or `unknown`, then why ----
+# Two inputs: the flag (only a fresh `on` counts: under 4 hours old) and the keyboard and mouse idle time, which only
+# ioreg gives (POCKET_IDLE_S replaces that read, for tests). Anything at the computer beats an `on` flag: input in the last
+# 60 s means here. With no fresh `on` flag, 300 s of idle means phone. Nothing goes to stderr and it exits 0 on every path.
+idle_seconds() {  # prints the idle time in whole seconds; 1 when there is no reading
+  local s ns
+  if [ -n "${POCKET_IDLE_S:-}" ]; then
+    s=$POCKET_IDLE_S
+  else
+    command -v ioreg >/dev/null 2>&1 || return 1
+    ns=$(ioreg -c IOHIDSystem 2>/dev/null | awk '/HIDIdleTime/ {print $NF; exit}')
+    case $ns in ''|*[!0-9]*) return 1 ;; esac
+    s=$((ns / 1000000000))
+  fi
+  case $s in ''|*[!0-9]*) return 1 ;; esac
+  echo $((10#$s))
+}
+verb_where() {
+  local value= set_at= flag= age=0 s
+  if [ -f "$FLAG" ] && [ -r "$FLAG" ]; then
+    { read -r value; read -r set_at; } < "$FLAG" 2>/dev/null
+    case $set_at in
+      ''|*[!0-9]*) ;;
+      *) age=$(( $(date +%s) - 10#$set_at ))      # 10#: a leading zero is not octal
+         if [ "$age" -ge 0 ] && [ "$age" -lt 14400 ] && [ "$value" = on ]; then flag=on; fi ;;
+    esac
+  fi
+  if ! s=$(idle_seconds); then
+    [ "$flag" = on ] && echo "phone flag on, idle unknown" || echo "unknown no idle reading"
+  elif [ "$flag" = on ] && [ "$s" -lt 60 ]; then
+    echo "here input ${s}s ago"
+  elif [ "$flag" = on ]; then
+    echo "phone flag on, set $((age / 60)) min ago"
+  elif [ "$s" -ge 300 ]; then
+    echo "phone idle $((s / 60)) min"
+  else
+    echo "here input ${s}s ago"
+  fi
+}
+
+# ---- the run queue: <id>.cmd (the text, write-once) and <id>.meta (who, item, created, why, write-once),
+# <id>.status, <id>.rc, <id>.out and <id>.reason (why run refused it) beside them, <id>.started (start epoch, LIMIT and GRACE), <id>.stopped (the run limit a run was stopped at), <id>.withdrawn (write-once: the why of a
+# withdrawn entry, or the id that replaced a superseded one) and <id>.lock (one run or one end per entry) ----
+need_id() { [[ $1 =~ ^[0-9a-f]{8}$ ]] || refuse_tap "not an id"; }
+need_hash() { [[ $1 =~ ^[0-9a-f]{64}$ ]] || refuse_tap "not a hash"; }
+HIDDEN='(hidden characters removed)'
+# does and why are shown on the card above the command, so a stored one holding a hidden character (queued before this
+# check, or edited on disk) is replaced where it is read, and no printer can miss it.
+meta_get() {
+  local v
+  v=$(sed -n "s/^$2 //p" "$RUN_DIR/$1.meta" | head -1)
+  case $2 in why|does) ! hidden_chars "$v" || v=$HIDDEN ;; esac
+  [ -z "$v" ] || printf '%s\n' "$v"
+}
+withdrawn_text() { local v; v=$(cat -- "$RUN_DIR/$1.withdrawn"); ! hidden_chars "$v" || v=$HIDDEN; printf '%s' "$v"; }
+# Unicode that changes what a screen shows, or shows as nothing: C1 controls (U+0080-009F), soft hyphen (U+00AD),
+# zero-width and bidi marks (U+200B-200F, U+061C), line and paragraph separators and bidi overrides (U+2028-202E), word
+# joiner and bidi isolates (U+2060-2069), the byte order mark (U+FEFF), the Hangul fillers (U+115F, U+1160, U+3164,
+# U+FFA0) and the tag characters (U+E0000-E007F). The one list, matched on the UTF-8 bytes under LC_ALL=C, so the locale
+# sshd passes does not matter.
+hidden_chars() {  # text; 0 when it holds one
+  local LC_ALL=C
+  case $1 in
+    *$'\xc2'[$'\x80'-$'\x9f'$'\xad']*|*$'\xd8\x9c'*|*$'\xe2\x80'[$'\x8b'-$'\x8f'$'\xa8'-$'\xae']*|*$'\xe2\x81'[$'\xa0'-$'\xa9']*|*$'\xef\xbb\xbf'*) return 0 ;;
+    *$'\xe1\x85'[$'\x9f'$'\xa0']*|*$'\xe3\x85\xa4'*|*$'\xef\xbe\xa0'*|*$'\xf3\xa0'[$'\x80'$'\x81']*) return 0 ;;
+  esac
+  return 1
+}
+# A handoff is an entry Go never runs: the phone copies it (copy) and opens the terminal app, and you run it yourself.
+is_handoff() { [ "$(meta_get "$1" kind)" = handoff ]; }
+buttons_of() { if is_handoff "$1"; then printf '%s' "$HANDOFF_BUTTONS"; else printf '%s' "$BUTTONS"; fi; }
+# The queued fingerprint: ask writes `text <sha256 of the command's bytes>` as the first line of <id>.meta. Only line 1 is
+# read, so a line in the asker's words can never stand in for it. A waiting entry or copied handoff whose text no longer
+# matches it, or that has none, is refused by every verb that shows or uses the text; other handled entries show as before.
+CHANGED="This request was changed after it was sent, so it won't run. Ask the session to send it again."
+UNCHECKABLE="This request was queued by an older pocket, so it can't be checked. Ask the session to send it again."
+fingerprint_of() {  # id; prints the stored fingerprint, or nothing when line 1 is not one
+  local l
+  IFS= read -r l < "$RUN_DIR/$1.meta" || true
+  [[ $l =~ ^text\ ([0-9a-f]{64})$ ]] && printf '%s' "${BASH_REMATCH[1]}"
+}
+# check_waiting <id> [text]: refuses, exit 2, a waiting entry or copied handoff whose file or text is not the fingerprinted
+# bytes. The file is hashed as bytes, so a NUL byte put in counts; the text, when given, is hashed too, so what is shown or
+# run is what was fingerprinted even if the file changed between the two reads.
+check_waiting() {
+  local fp
+  case $(status_of "$1") in pending|handed) ;; *) return 0 ;; esac
+  [ -f "$RUN_DIR/$1.cmd" ] && [ -f "$RUN_DIR/$1.meta" ] || refuse_tap "$NO_ENTRY"
+  fp=$(fingerprint_of "$1")
+  [ -n "$fp" ] || refuse_tap "$UNCHECKABLE"
+  [ "$(sha < "$RUN_DIR/$1.cmd")" = "$fp" ] || refuse_tap "$CHANGED"   # cmd-read-ok
+  [ $# -lt 2 ] || [ "$(printf '%s' "$2" | sha)" = "$fp" ] || refuse_tap "$CHANGED"
+}
+# The one read of an entry's text: `text`, with the trailing newlines kept (the x). Called by every verb that shows or uses it.
+read_text() {  # id
+  check_waiting "$1"
+  text=$(cat -- "$RUN_DIR/$1.cmd"; printf x); text=${text%x}   # cmd-read-ok
+  check_waiting "$1" "$text"
+}
+# The refusals a tap can reach are read on the phone, so they say what happened and what to do.
+NO_ENTRY="Nothing to run: this request was a test, or it was already handled and cleared."
+EXPIRED="This request expired (older than 4 hours). Ask the session to send it again."
+entry_exists() { [ -f "$RUN_DIR/$1.cmd" ] && [ -f "$RUN_DIR/$1.meta" ] || refuse_tap "$NO_ENTRY"; }
+# An entry its session took back reads the same from every tap: one sentence, then exit 2.
+refuse_ended() {  # id status; returns when the status is not one of these
+  case $2 in
+    withdrawn)  refuse_tap "This request was withdrawn by the session that sent it." ;;
+    superseded) refuse_tap "This request was replaced by a newer one ($(cat -- "$RUN_DIR/$1.withdrawn")); use that notification." ;;
+  esac
+}
+# A wording check only: no process probe, status change or rerun. A damaged record leaves the answer uncertain.
+run_past_end() {  # id; 0 strictly after start + the run's limit + grace
+  local started limit grace extra
+  if [ -f "$RUN_DIR/$1.started" ]; then
+    read -r started limit grace extra < "$RUN_DIR/$1.started" || return 1
+    [[ $started =~ ^[0-9]{1,12}$ && $limit =~ ^[1-9][0-9]{0,8}$ && $grace =~ ^[1-9][0-9]{0,8}$ && -z $extra ]] || return 1
+  else
+    started=$(stat -c %Y "$RUN_DIR/$1.status" 2>/dev/null || stat -f %m "$RUN_DIR/$1.status" 2>/dev/null) || return 1
+    [[ $started =~ ^[0-9]{1,12}$ ]] || return 1
+    limit=$LIMIT; grace=$GRACE
+  fi
+  [ "$(date +%s)" -gt "$((10#$started + 10#$limit + 10#$grace))" ]
+}
+
+# How a handled entry ended; 1 for any other status. The time is when the status was last written. A report on a live
+# run says to tap later; a copied handoff's card and full view say when it was first copied.
+handled_line() {  # id status [report]
+  local at rc=''
+  case $2 in done|failed|skipped|refused|running|handed) ;; *) return 1 ;; esac
+  at=$(date -r "$RUN_DIR/$1.status" +%H:%M 2>/dev/null)
+  case $2 in
+    done|failed) [ -f "$RUN_DIR/$1.rc" ] && rc=", exit $(cat "$RUN_DIR/$1.rc")" ;;
+  esac
+  case $2 in
+    running) if run_past_end "$1"; then printf 'Stopped at an unknown point: started at %s.' "$at"
+             elif [ "${3-}" = report ]; then printf 'Still running: started at %s; tap again later for its result.' "$at"
+             else printf 'Already handled: started at %s.' "$at"; fi ;;
+    handed)  if is_handoff "$1" && [ "${3-}" != report ]; then printf 'Copied before at %s' "$at"
+             else printf 'Already handled: handed off at %s.' "$at"; fi ;;
+    *)       printf 'Already handled: %s at %s%s.' "$2" "$at" "$rc" ;;
+  esac
+}
+# An entry that is no longer free to tap: run and skip report on stdout; copy refuses except for a handed handoff. Ended, expired and missing
+# entries are refusals for every tap. The lock-lost pending fallback is a report too, without changing the entry.
+handled_tap() {  # id report|refuse
+  local st line
+  st=$(status_of "$1")
+  refuse_ended "$1" "$st"
+  case $st in
+    expired) refuse_tap "$EXPIRED" ;;
+    missing) refuse_tap "$NO_ENTRY" ;;
+  esac
+  # An end can hold the lock before its final status is written. Its marker is published with the lock, so a losing
+  # tap must not claim another tap handled it. Re-read first to prefer the finished withdrawal/replacement message.
+  if { [ "$st" = pending ] || [ -z "$st" ]; } && [ -f "$RUN_DIR/$1.lock" ] &&
+      [ "$(cat -- "$RUN_DIR/$1.lock" 2>/dev/null)" = ending ]; then
+    refuse_ended "$1" "$(status_of "$1")"
+    refuse_tap "This request is being withdrawn or replaced; tap again for its status."
+  fi
+  # any other status is still pending: another tap holds the lock and has not written how it ends
+  line=$(handled_line "$1" "$st" "$2") || line="Already handled: this request was tapped."
+  [ "$2" = report ] || refuse_tap "$line"
+  printf '%s\n' "$line"
+  exit 0
+}
+report_handled() { handled_tap "$1" report; }
+refuse_handled() { handled_tap "$1" refuse; }
+# A pending entry older than MAX_AGE reads `expired`, and the status file is rewritten to say so, so the file and
+# `pocket result` agree. Nothing sweeps: the first read of a stale entry marks it. A cancel in the Shortcut sends
+# nothing here; the entry expires on its own.
+status_of() {
+  local st created
+  st=$(cat -- "$RUN_DIR/$1.status" 2>/dev/null) || { echo missing; return; }
+  if [ "$st" = pending ]; then
+    created=$(meta_get "$1" created)
+    if [[ $created =~ ^[0-9]+$ ]] && [ $(( $(date +%s) - created )) -gt "$MAX_AGE" ]; then
+      echo expired > "$RUN_DIR/$1.status"; st=expired
+    fi
+  fi
+  echo "$st"
+}
+# The verbs that show an entry's command refuse, and print none of it, once it has expired, been withdrawn or been replaced.
+still_shown() {
+  local st
+  st=$(status_of "$1")
+  [ "$st" != expired ] || refuse_tap "$EXPIRED"
+  refuse_ended "$1" "$st"
+}
+# The lock is bash's own exclusive create (noclobber opens with O_EXCL), not mkdir: uutils' mkdir (Ubuntu 26.04's
+# coreutils 0.10.0) exits 0 for both of two racing calls, so a double tap ran twice there. An entry locked by
+# an older version has a .lock directory, which this create also refuses. An ending lock must contain its purpose
+# from the instant it exists: prepare that marker, then publish it with a same-directory hard link (no overwrite).
+take_lock() {  # id [ending]
+  local ending_tmp acquired
+  if [ "${2-}" != ending ]; then
+    ( set -C; : > "$RUN_DIR/$1.lock" ) 2>/dev/null
+    return
+  fi
+  ending_tmp=$(mktemp "$RUN_DIR/ending.XXXXXX") || return 1
+  if ! printf '%s\n' ending > "$ending_tmp"; then rm -f "$ending_tmp"; return 1; fi
+  # link always uses the exact target; an existing file, directory or symlink makes acquisition fail.
+  if link "$ending_tmp" "$RUN_DIR/$1.lock" 2>/dev/null; then acquired=0; else acquired=1; fi
+  rm -f "$ending_tmp"
+  return "$acquired"
+}
+
+# Ending an entry from a shell, for `withdraw` and `ask --replaces`: the one path both take. take_pending takes the entry's
+# lock only for a pending entry that this --who queued, and exits 1 otherwise; end_entry then writes how it ended.
+only_pending() {  # id what-did-not-happen prefix
+  local st
+  st=$(status_of "$1")
+  [ "$st" = pending ] || refuse_end "$3$1 is $st, not pending: $2"
+}
+take_pending() {  # id who what-did-not-happen prefix
+  local asker prefix=$4
+  if [ -f "$RUN_DIR/$1.meta" ]; then
+    asker=$(meta_get "$1" who)
+    [ "$asker" = "$2" ] || refuse_end "$prefix$1 was queued by another session, not $2: $3"
+  fi
+  only_pending "$1" "$3" "$prefix"
+  if ! take_lock "$1" ending; then
+    only_pending "$1" "$3" "$prefix"             # it ended meanwhile: say how
+    refuse_end "$prefix$1 is being handled right now: $3"
+  fi
+  only_pending "$1" "$3" "$prefix"
+}
+# The text first, so whoever reads the status finds it.
+end_entry() {  # id status text
+  printf '%s\n' "$3" > "$RUN_DIR/$1.withdrawn" && chmod 444 "$RUN_DIR/$1.withdrawn" && echo "$2" > "$RUN_DIR/$1.status"
+}
+
+# pocket withdraw <id> --who <who> [<why>]
+verb_withdraw() {
+  local id who why=${4:-}
+  { [ $# -eq 3 ] || [ $# -eq 4 ]; } && [ "$2" = --who ] || refuse "withdraw takes: <id> --who <who> [<why>]"
+  id=$1 who=$3
+  need_id "$id"
+  [[ $who =~ $WHO_RE ]] || refuse "withdraw: --who must be a session name"
+  ! hidden_chars "$why" || refuse "withdraw: the why has an invisible or direction-changing Unicode character"
+  [ ${#why} -le 200 ] && [[ $why != *[[:cntrl:]]* ]] || refuse "withdraw: the why must be one line of 200 characters at most"
+  [ "$(status_of "$id")" != withdrawn ] || [ "$(meta_get "$id" who)" != "$who" ] || refuse_end "already withdrawn"
+  if [ "$(status_of "$id")" = handed ] && is_handoff "$id"; then
+    # Copy keeps its lock; only the session that queued this handoff may take it back.
+    [ "$(meta_get "$id" who)" = "$who" ] || refuse_end "$id was queued by another session, not $who: nothing changed"
+  else
+    take_pending "$id" "$who" "nothing changed" ""
+  fi
+  end_entry "$id" withdrawn "$why" || refuse_end "could not write the entry $id"
+  print_result "$id"
+}
+
+# What you read on a phone screen must be what runs. Besides NUL (refused in ask), the text may hold no control
+# character other than newline and tab (a carriage return can hide a line), no invisible or direction-changing Unicode
+# character (see text_problem), and no run of more than 5 blank lines
+# (which would push a line off the screen). ask and run both check, since an entry file can be rewritten.
+text_problem() {  # reads the text on stdin; prints the reason and returns 0 when there is a problem
+  local t
+  t=$(cat; printf x)
+  if [ -n "$(printf '%s' "$t" | tr -cd '\001-\010\013-\037\177' | head -c 1)" ]; then echo "the command text has a control character other than newline and tab"; return 0; fi
+  if hidden_chars "$t"; then echo "the command text has an invisible or direction-changing Unicode character"; return 0; fi
+  return 1
+}
+blank_run_problem() {  # same, for runs of blank lines
+  awk 'BEGIN{n=0} /^[ \t]*$/ {n++; if (n>5) bad=1; next} {n=0} END{exit bad?0:1}' && { echo "the command text has more than 5 blank lines in a row"; return 0; }
+  return 1
+}
+
+# The never-queue list: commands pocket will not run even on your Go. It is a backstop: a Makefile target, a script or an
+# eval gets past any text filter, so the real guard is reading the text before Go. ask and run both check, run on the
+# bytes it hashed, so an entry edited on disk is still refused. Quotes and backslashes are dropped first (so 'sudo' and
+# \sudo are sudo), the text is cut into simple commands at | ; & ( ) { } ! ` $( and newlines, and each is split into words
+# on whitespace, < and >.
+# GLOBAL_DENY's first words (rm, sudo, mkfs, diskutil, dd, chmod) are among the words deny_problem checks from: a new
+# entry with another first word needs that word added there too, which test-denylist.sh checks. A deny file's entries
+# (cfg_deny) are added to the list, and their first words to the words checked.
+# Each entry matches one simple command from its command word: no wildcard is an exact match, a trailing :* is a prefix,
+# a trailing * is a glob.
+GLOBAL_DENY=(
+  'rm -rf /'
+  'rm -rf / *'
+  'rm -rf ~'
+  'rm -rf ~/'
+  'rm -rf $HOME'
+  'rm -rf $HOME/'
+  'sudo rm:*'
+  'mkfs:*'
+  'diskutil erase*'
+  'diskutil zeroDisk*'
+  'diskutil secureErase*'
+  'dd if=:*'
+  'chmod -R 777 /*'
+)
+
+# Commands that stop for a password typed at a terminal, which a tap cannot give: security unlock-keychain, passwd, su,
+# and ssh-add loading keys with no key file (-d, -l, -L and -D ask nothing; -K can still ask for a PIN).
+# Lock and unlock flags (-x and -X, including clusters) are refused even with a key file. A password given with -p
+# would be stored with the queued text, so that is refused too. Every word is checked, so a wrapper does not hide one.
+PROMPT_REASON="needs a password typed at a terminal"
+
+deny_prompt() {  # words from one that could be such a command; prints the reason and returns 0 when refused
+  local cmd=${1##*/} a flags actions=''
+  shift
+  case $cmd in
+    passwd|su) echo "$PROMPT_REASON"; return 0 ;;
+    security)
+      while [ $# -gt 0 ]; do
+        case $1 in -p) shift; [ $# -gt 0 ] && shift ;; -*) shift ;; *) break ;; esac
+      done
+      [ "${1:-}" = unlock-keychain ] || return 1
+      shift
+      for a in "$@"; do
+        case $a in -p*) echo "holds a password on the command line"; return 0 ;; esac
+      done
+      echo "$PROMPT_REASON"; return 0 ;;
+    ssh-add)
+      while [ $# -gt 0 ]; do
+        case $1 in
+          --) shift; break ;;
+          --*) shift ;;
+          -?*) flags=${1%%[tEShHes]*}   # a letter that takes a value ends the flags
+               [[ $flags == *[xX]* ]] && { echo "$PROMPT_REASON"; return 0; }
+               actions+=$flags   # scan later flag words for locks before allowing an action
+               a=${1#"$flags"}
+               shift
+               [ ${#a} -eq 1 ] && [ $# -gt 0 ] && shift ;;
+          *) break ;;
+        esac
+      done
+      [ $# -gt 0 ] && return 1
+      [[ $actions == *[lLD]* || ( $actions == *d* && $actions != *K* ) ]] && return 1
+      echo "$PROMPT_REASON"; return 0 ;;
+  esac
+  return 1
+}
+
+deny_global() {  # a simple command's words from its command word; prints the pattern it hits
+  local c=$1 p
+  for p in "${GLOBAL_DENY[@]}" ${cfg_deny[@]+"${cfg_deny[@]}"}; do
+    case $p in
+      *':*') [[ $c == "${p%:\*}" || $c == "${p%:\*}"* ]] && { echo "$p"; return 0; } ;;
+      *'*') [[ $c == "${p%\*}"* ]] && { echo "$p"; return 0; } ;;
+      *) [[ $c == "$p" ]] && { echo "$p"; return 0; } ;;
+    esac
+  done
+  return 1
+}
+
+in_scratch() {  # a path the recursive rm names: under the scratchpad, with no .. and nothing left to expand
+  local p=$1 s
+  case $p in *'$'*|*'..'/*|*/'..'|'..') return 1 ;; esac
+  for s in $SCRATCH_PREFIXES; do [[ $p == "$s"?* ]] && return 0; done
+  return 1
+}
+
+# git push's long options (git 2.55's `git push --git-completion-helper`, plus the hidden thin, branches and tags). git takes
+# any unambiguous prefix of a long option, so --del is --delete and --pru is --prune.
+PUSH_LONGOPTS=(verbose quiet repo all branches mirror delete tags dry-run porcelain force force-with-lease force-if-includes
+  recurse-submodules receive-pack exec set-upstream progress prune no-verify follow-tags signed atomic push-option ipv4 ipv6
+  verify thin no-thin)
+
+long_push_opt() {  # a long option's name (no dashes, no =value); prints what it can mean: the exact option, else each one it abbreviates
+  local n=$1 o hits=
+  for o in "${PUSH_LONGOPTS[@]}"; do
+    [ "$o" = "$n" ] && { echo "$o"; return; }
+    [[ $o == "$n"* ]] && hits="$hits $o"
+  done
+  echo $hits   # an ambiguous prefix makes git refuse the command, so reading it as every option it could be only refuses more
+}
+
+covers_main() {  # a refspec destination; returns 0 when it is main or master, or a pattern that matches them
+  local d=${1#+} n
+  case $d in
+    main|master|refs/heads/main|refs/heads/master) return 0 ;;
+    *[\*\?\[]*) for n in main master refs/heads/main refs/heads/master; do [[ $n == $d ]] && return 0; done ;;
+  esac
+  return 1
+}
+
+# deny_push: the words after "git push". Prints the reason and returns 0 when refused. A plain push naming main or master
+# goes to your Go: a branch rule on the server (no deletion, no non-fast-forward) is what stops a bad one. Refused are a
+# force push, and a delete of main or master: --delete or a short flag holding d with a main/master name or a pattern that
+# covers it, an empty-source refspec (:main), and --prune with --all, --branches or a refspec that covers main or master
+# (--prune deletes the remote's branches that have no local one, main included). A --prune with no refspec of its own, or
+# with the matching refspec ":", is refused too: git then takes the configured one. -o takes a value, which may be
+# attached (-odeploy), so a short flag's letters end at its o. The remote (the first word that is not an
+# option) is not a branch, so a remote named main is fine.
+deny_push() {
+  local a n o cands hasv flags endopts=no skip=no del=no prune=no all=no repo=no implicit=yes
+  local -a pos=() refs=()
+  for a in "$@"; do
+    if [ $endopts = yes ]; then case $a in +*) echo "force push"; return 0 ;; esac; continue; fi
+    case $a in
+      --) endopts=yes ;;
+      --*) n=${a#--}; n=${n%%=*}
+           for o in $(long_push_opt "$n"); do
+             case $o in force|force-with-lease|force-if-includes|mirror) echo "force push"; return 0 ;; esac
+           done ;;
+      -*) [[ ${a%%o*} == *f* ]] && { echo "force push"; return 0; } ;;
+      +*) echo "force push"; return 0 ;;
+    esac
+  done
+  endopts=no
+  for a in "$@"; do
+    if [ $skip = yes ]; then skip=no; continue; fi
+    if [ $endopts = yes ]; then pos+=("$a"); continue; fi
+    case $a in
+      --) endopts=yes ;;
+      --*) n=${a#--}; hasv=no; [[ $n == *=* ]] && hasv=yes; n=${n%%=*}; cands=$(long_push_opt "$n")
+           for o in $cands; do
+             case $o in
+               delete) del=yes ;;
+               prune) prune=yes ;;
+               all|branches) all=yes ;;
+               repo) repo=yes; [ $hasv = no ] && [ "$cands" = repo ] && skip=yes ;;
+               receive-pack|exec|push-option|recurse-submodules) [ $hasv = no ] && [ "$cands" = "$o" ] && skip=yes ;;
+             esac
+           done ;;
+      -*) flags=${a%%o*}
+          [[ $flags == *d* ]] && del=yes
+          [ "$a" = "${flags}o" ] && skip=yes ;;   # a cluster ending in o takes the next word as its value
+      *) pos+=("$a") ;;
+    esac
+  done
+  if [ $repo = yes ]; then refs=(${pos[@]+"${pos[@]}"}); else refs=(${pos[@]+"${pos[@]:1}"}); fi
+  [ $prune = yes ] && [ $all = yes ] && { echo "delete of main"; return 0; }
+  if [ $prune = yes ]; then
+    for a in ${refs[@]+"${refs[@]}"}; do
+      # a comment's words are not refspecs, and a word holding $ may expand to nothing
+      case $a in '#'*) break ;; :|*'$'*) ;; *) implicit=no ;; esac
+    done
+    [ $implicit = yes ] && { echo "delete of main"; return 0; }
+  fi
+  for a in ${refs[@]+"${refs[@]}"}; do
+    a=${a#+}
+    if [[ $a == :* ]]; then covers_main "${a#:}" && { echo "delete of main"; return 0; }; continue; fi
+    if [ $del = yes ] || [ $prune = yes ]; then covers_main "${a#*:}" && { echo "delete of main"; return 0; }; fi
+  done
+  return 1
+}
+
+deny_command() {  # words of one simple command (from its command word); prints the reason and returns 0 when refused
+  local cmd=${1##*/} a hit recursive=no ends=no npaths=0 outside=no
+  shift
+  hit=$(deny_global "$cmd${*:+ $*}") && { echo "global deny list: $hit"; return 0; }
+  case $cmd in
+    git)  # skip git's global options to reach the subcommand
+      while [ $# -gt 0 ]; do
+        case $1 in -C|-c|--git-dir|--work-tree|--namespace|--exec-path|--config-env) shift; [ $# -gt 0 ] && shift ;; -*) shift ;; *) break ;; esac
+      done
+      [ "${1:-}" = push ] || return 1
+      shift
+      hit=$(deny_push "$@") && { echo "$hit"; return 0; } ;;
+    rm)
+      for a in "$@"; do
+        if [ $ends = no ] && [ "$a" = -- ]; then ends=yes; continue; fi
+        if [ $ends = no ]; then
+          case $a in --recursive) recursive=yes; continue ;; --*) continue ;; -*[rR]*) recursive=yes; continue ;; -?*) continue ;; esac
+        fi
+        npaths=$((npaths + 1))
+        in_scratch "$a" || outside=yes
+      done
+      if [ $recursive = yes ] && { [ $npaths -eq 0 ] || [ $outside = yes ]; }; then echo "recursive rm outside scratch"; return 0; fi ;;
+  esac
+  return 1
+}
+
+# Bash expands a word like {main,topic} into main and topic before git sees it, but the cut at { and } below would split it
+# apart, so --delete origin {main,topic} would no longer show main next to --delete. Each word with a comma group is
+# replaced by its expansions here, first. The same expansion applies to a word inside quotes (they are dropped by then),
+# which can only refuse more. A word over BRACE_CUTOFF is left as it is (see long_brace_word).
+BRACE_CUTOFF=300   # a longer word is not expanded; in a push it refuses the text (deny_problem)
+
+long_brace_word() {  # text; 0 when a word over the cutoff holds a {a,b} group
+  local line word
+  local -a words
+  while IFS= read -r line || [ -n "$line" ]; do
+    read -ra words <<< "$line"
+    for word in ${words[@]+"${words[@]}"}; do
+      [[ ${#word} -gt $BRACE_CUTOFF && $word == *\{*,*\}* ]] && return 0
+    done
+  done <<< "$1"
+  return 1
+}
+
+# A redirection and its target are not arguments: "git push --prune origin 2>&1" names no refspec.
+drop_redirects() {  # text with its quotes still in, so a quoted target goes whole; prints it without them
+  local word='("[^"]*"|'\''[^'\'']*'\''|[^[:blank:]|;&()<>"'\''])+'
+  printf '%s\n' "$1" | sed -E "s/((^|[[:blank:]])[0-9]+|&)?(>>|>\\||<<<|<<|<>|>|<)&?[[:blank:]]*$word/ /g"
+}
+
+expand_word() {  # one word; prints each brace expansion of it on its own line (a word without a comma group prints itself)
+  local w=$1 re='^(.*)\{([^{}]*,[^{}]*)\}(.*)$' p pre post nl list
+  local -a alts
+  if [ "${#w}" -gt "$BRACE_CUTOFF" ]; then echo "$w"; return; fi
+  if [[ $w =~ $re ]]; then
+    pre=${BASH_REMATCH[1]} post=${BASH_REMATCH[3]}   # the recursive call below overwrites BASH_REMATCH
+    # no mapfile: a Mac's own bash is 3.2, and a forced command may land on it
+    nl=$'\n' list=${BASH_REMATCH[2]//,/$nl} alts=()
+    while IFS= read -r p; do alts+=("$p"); done <<< "$list"
+    for p in "${alts[@]}"; do expand_word "$pre$p$post"; done
+  else
+    echo "$w"
+  fi
+}
+
+expand_braces() {  # text; prints it with every word that holds a {a,b} group replaced by its expansions
+  local line word out ex
+  local -a words
+  while IFS= read -r line || [ -n "$line" ]; do
+    out=
+    read -ra words <<< "$line"
+    for word in ${words[@]+"${words[@]}"}; do
+      if [[ $word == *\{*,*\}* ]]; then ex=$(expand_word "$word"); out="$out ${ex//$'\n'/ }"; else out="$out $word"; fi
+    done
+    printf '%s\n' "$out"
+  done <<< "$1"
+}
+
+deny_file_word() {  # a command word; 0 when a deny file entry's first word starts it
+  local p first
+  for p in ${cfg_deny[@]+"${cfg_deny[@]}"}; do
+    first=${p%%[[:blank:]]*}; first=${first%:\*}; first=${first%\*}
+    [[ $1 == "$first"* ]] && return 0
+  done
+  return 1
+}
+
+# A line ending in an odd number of backslashes goes on to the next: bash drops that backslash and the line break. Without
+# this the checks, which drop backslashes, would read the two halves as two commands.
+# bash does not continue a comment, so joining one would glue the next command's first word to it and hide it. Which "#"
+# starts a comment is not worked out: any "#" has the lines checked both ways.
+# debt: a continued prune push in a text with a "#" is refused, and a quoted heredoc is joined where bash would not
+join_lines() {  # text; prints it with its continued lines joined
+  local line tail
+  while IFS= read -r line || [ -n "$line" ]; do
+    tail=${line##*[!\\]}
+    if [ $((${#tail} % 2)) -eq 1 ]; then printf '%s' "${line%\\}"; else printf '%s\n' "$line"; fi
+  done <<< "$1"
+}
+
+deny_problem() {  # reads the text on stdin; prints the reason and returns 0 when it is on the never-queue list
+  local t s bare whole c seg i j n reason='' reason2 home_re
+  local git_re='(^|[^A-Za-z0-9_.-])git([^A-Za-z0-9_.-]|$)' push_re='(^|[^A-Za-z0-9_.-])push([^A-Za-z0-9_.-]|$)'
+  local -a w
+  whole=$(cat; printf x); whole=${whole%x}
+  t=$(join_lines "$whole")   # first, so every check below sees the lines bash would run
+  [[ $whole != *'#'* ]] || t=$t$'\n'$whole
+  s=$t
+  for c in "'" '"' '\'; do s=${s//"$c"/}; done
+  home_re=${HOME//./\\.}
+  local claude_re="(~|\\\$HOME|\\\$\\{HOME\\}|$home_re)/\\.claude([^A-Za-z0-9._-]|\$)"
+  if [[ $t =~ $claude_re || $s =~ $claude_re ]]; then echo "~/.claude"; return 0; fi
+  if [[ $s =~ $git_re && $s =~ $push_re ]] && long_brace_word "$s"; then
+    echo "brace word over $BRACE_CUTOFF characters in a push: too long to check"; return 0
+  fi
+  # checked as written and again without redirections, so the second reading can only refuse more
+  bare=$(drop_redirects "$t")
+  for c in "'" '"' \\; do bare=${bare//"$c"/}; done
+  s=$(expand_braces "$s"$'\n'"$bare")
+  s=${s//'$('/$'\n'}
+  for c in '|' ';' '&' '(' ')' '{' '}' '`' '!'; do s=${s//"$c"/$'\n'}; done
+  for c in '<' '>'; do s=${s//"$c"/ }; done
+  while IFS= read -r seg; do
+    read -ra w <<< "$seg"
+    n=${#w[@]}
+    for ((i = 0; i < n; i++)); do
+      case ${w[i]} in op|/*/op) echo "needs the Mac"; return 0 ;; sudo|/*/sudo) reason=sudo ;; esac
+    done
+    # Every word that could start a refused command is checked as one, not only the command word, so no wrapper
+    # (timeout 5, nice -n 10, env -u X, xargs -n 1, find -exec, one not listed here) hides it. A word that only
+    # names one (echo rm -rf x) is refused too: that costs you a terminal, like op.
+    for ((j = 0; j < n; j++)); do
+      case ${w[j]} in   # by the whole word or a bin/ path: /etc/passwd is a file, not the command
+        security|passwd|su|ssh-add|*/bin/security|*/bin/passwd|*/bin/su|*/bin/ssh-add)
+          [ "$reason" = sudo ] || { reason2=$(deny_prompt "${w[@]:j}") && { echo "$reason2"; return 0; }; } ;;
+      esac
+      case ${w[j]##*/} in
+        rm*|git|sudo|mkfs*|diskutil*|dd*|chmod*) ;;
+        *) deny_file_word "${w[j]##*/}" || continue ;;
+      esac
+      reason2=$(deny_command "${w[@]:j}") && { echo "$reason2"; return 0; }
+    done
+    [ "$reason" = sudo ] && { echo sudo; return 0; }
+  done <<< "$s"
+  return 1
+}
+
+# Secrets stay out of the queue and out of stored output.
+SECRET_RE='xox[abp]-|ops_|ghp_|gh[ousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22}|glpat-[A-Za-z0-9_-]{20}|AKIA[0-9A-Z]{16}|-----BEGIN'
+# A long run of base64 characters is a secret too, unless it is a path: it starts with / (a ~ before it is outside the run)
+# and every segment is under 40 characters and holds no + or =. A leading NAME= (under 40 characters, as in VAR=/path or
+# --dir=/path) is dropped first. Only the check skips paths; redact() masks every long run.
+# debt: a base64 blob that starts with / and happens to hold no + or = and no 40-character segment passes as a path
+LONG_RE='[A-Za-z0-9+/=]{40,}'
+PATH_RUN_RE='^([A-Za-z0-9]{1,39}=)?(/[A-Za-z0-9]{0,39})+$'
+# A release line carries TIP=<40 lowercase hex> (a commit sha, not a secret); the sha ends at a space, a quote or the end of the line.
+# Every other long token is still a secret. tip_split cuts the sha in two so the long-token rule skips it, tip_join puts it back.
+TIP_SHA='(^|[^A-Za-z0-9+/=])TIP=([0-9a-f]{20})([0-9a-f]{20})([ "'"'"']|$)'
+TIP_MARK=$'\001'   # a byte no stored text holds: the text check refuses control bytes
+tip_split() { sed -E "s/$TIP_SHA/\\1TIP=\\2${TIP_MARK}\\3\\4/g"; }
+tip_join() { sed -E "s/TIP=([0-9a-f]{20})${TIP_MARK}([0-9a-f]{20})/TIP=\\1\\2/g"; }
+redact() {
+  tip_split | sed -E -e 's/xox[abp]-[A-Za-z0-9-]*/[redacted]/g' -e 's/ops_[A-Za-z0-9._-]*/[redacted]/g' \
+         -e 's/ghp_[A-Za-z0-9]*/[redacted]/g' -e 's/gh[ousr]_[A-Za-z0-9]{36,}/[redacted]/g' -e 's/github_pat_[A-Za-z0-9_]{22,}/[redacted]/g' \
+         -e 's/glpat-[A-Za-z0-9_-]{20,}/[redacted]/g' -e 's/AKIA[0-9A-Z]{16}/[redacted]/g' \
+         -e 's/-----BEGIN.*/[redacted]/g' -e 's/[A-Za-z0-9+/=]{40,}/[redacted]/g' | tip_join
+}
+
+# whether standard input looks like it holds a secret; the one check for the command, --why, --does and --label
+holds_secret() {
+  local text
+  text=$(tip_split)
+  grep -E -q -e "$SECRET_RE" <<< "$text" && return 0
+  grep -E -o -e "$LONG_RE" <<< "$text" | grep -E -q -v -e "$PATH_RUN_RE"
+}
+
+# char_cut <text> <max>: CHARS is the text's length in characters (UTF-8 code points) and CUT the byte at which character
+# max+1 starts, -1 when there is none. With LC_ALL=C ${#t} counts bytes, so a byte that isn't a continuation byte
+# (10xxxxxx) starts a character.
+char_cut() {
+  local text=$1 max=$2 i=0 len=${#1} b
+  CHARS=0 CUT=-1
+  while [ "$i" -lt "$len" ]; do
+    b=${text:i:1}
+    case $b in [$'\x80'-$'\xbf']) ;; *) CHARS=$((CHARS + 1)); [ "$CHARS" -eq $((max + 1)) ] && CUT=$i ;; esac
+    i=$((i + 1))
+  done
+}
+
+# the text cut at a word boundary to at most TITLE_WHY characters, with … when anything was left off
+title_cut() {
+  local text=$1 head
+  char_cut "$text" "$TITLE_WHY"
+  if [ "$CUT" -lt 0 ]; then printf '%s' "$text"; return; fi
+  head=${text:0:CUT}
+  [ "${text:CUT:1}" = ' ' ] || [[ $head != *' '* ]] || head=${head% *}
+  head=${head%"${head##*[! ]}"}                     # no space before the …
+  printf '%s…' "${head:-${text:0:CUT}}"
+}
+
+# the first line of a notification, card or show: headline <label> <mark> <why>
+headline() {
+  local mark=''
+  case $2 in release) mark='🚀 ' ;; spend) mark='💸 ' ;; esac
+  printf '%s%s%s' "$mark" "${1:+$1 → }" "$3"
+}
+
+# an entry's first lines on the card and show: its headline, then its --does line when it has one
+entry_lead() {
+  local does
+  printf '%s\n' "$(headline "$(meta_get "$1" label)" "$(meta_get "$1" mark)" "$(meta_get "$1" why)")"
+  does=$(meta_get "$1" does)
+  [ -z "$does" ] || printf '%s\n' "$does"
+}
+
+# A field as html text. sed, not ${x//&/...}: bash 5.2 reads & in a replacement as the matched text, older bash does not.
+html_escape() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+
+# ---- push: one Pushover message. The two keys are read from the user's key commands and reach curl only as a config on
+# its standard input: never an argument, an exported variable, a file (so a key is never fed through a here-string, which
+# bash may write to disk), a log or a line of output ----
+PUSH_URL=https://api.pushover.net/1/messages.json
+PUSH_OFF='push_backend=none, nothing sent'
+PUSH_SCHEMES='http|https|shortcuts'     # what the URL slot takes; also the links left out of the message's secret check
+PUSH_USAGE='usage: pocket push TITLE MESSAGE [-1|0|1] [URL] [URL_TITLE] [html]'
+
+push_usage() { printf 'pocket: push: %s\n%s\n' "$1" "$PUSH_USAGE" >&2; exit 2; }
+push_die() { echo "pocket: push: $1" >&2; exit 1; }
+
+# A message as the secret check reads it: without its links (a long path is not a secret) and without the b, i and u tags
+# (so a TIP=<hash> inside bold still ends where the check expects, and a secret split by one is seen whole).
+# debt: a secret written as part of a link is not seen; the rest of the text is
+push_checked_text() { sed -E -e "s#($PUSH_SCHEMES)://[^[:space:]\"'<>]*# #g" -e 's#</?[biu]>##g'; }
+
+# An html message may link only to http and https: a shortcuts:// anchor would reach an Attach link around
+# push_check_attach, which checks the URL slot alone. Every href in a tag must read href="http(s)://..." (or in single
+# quotes), and "shortcuts:" may not appear at all, as an app can make bare text a link. Nothing is decoded: a character
+# reference is one more form that isn't that one. Parsers disagree on malformed tags (a quote inside an unquoted value or a
+# name), so a tag's end is trusted only when the whole tag is well formed; otherwise everything after its < is checked.
+push_check_html() {  # message; 1 when it holds another link
+  local LC_ALL=C rest seg
+  local s=$' \t\r\n\f'
+  local value='"[^"]*"|'"'"'[^'"'"']*'"'"'|[^]"'"'"'<>=`'"$s"']+'
+  local tag="^[a-z][a-z0-9-]*([$s/]+[a-z_:][a-z0-9_.:-]*([$s]*=[$s]*($value))?)*[$s/]*>"
+  local eq='^[[:space:]]*='
+  local good='^=("https?://[^"'"'"'<>[:space:]]*"|'"'"'https?://[^"'"'"'<>[:space:]]*'"'"')'
+  rest=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+  case $rest in *shortcuts:*) return 1 ;; esac
+  while [[ $rest == *'<'* ]]; do
+    rest=${rest#*<}                 # every < is tried, a quoted one too
+    [[ $rest == [a-z]* ]] || continue                   # only a letter opens a tag that can carry a link
+    seg=$rest
+    ! [[ $rest =~ $tag ]] || seg=${BASH_REMATCH[0]}
+    while [[ $seg == *href* ]]; do
+      seg=${seg#*href}
+      ! [[ $seg =~ $eq ]] || [[ $seg =~ $good ]] || return 1
+    done
+  done
+}
+
+push_check_secret() {  # field name; reads its text on stdin
+  if holds_secret; then echo "pocket: push: $1 looks like it holds a secret" >&2; exit 2; fi
+}
+
+# push_key <setting>: runs that key command and leaves the key in PUSH_KEY. Its output and stderr are never shown.
+push_key() {
+  local setting=$1 name=cfg_$1 rc
+  local +x out=
+  local -a argv
+  read -ra argv <<< "${!name}"        # the command's words, split on blanks; this holds no key
+  [ ${#argv[@]} -gt 0 ] || push_die "$setting is not set"
+  { [ -f "${argv[0]}" ] && [ -x "${argv[0]}" ]; } || push_die "$setting: command not found or not executable"
+  out=$("${argv[@]}" < /dev/null 2> /dev/null; rc=$?; printf x; exit $rc); rc=$?
+  [ $rc -eq 0 ] || push_die "$setting: the command exited $rc"
+  out=${out%x}; out=${out%$'\n'}; out=${out%$'\r'}
+  [ -n "$out" ] || push_die "$setting: the command printed nothing"
+  case $out in
+    *$'\n'*) push_die "$setting: the command printed more than one line" ;;
+    *[[:cntrl:]]*) push_die "$setting: the command printed a control character" ;;
+  esac
+  PUSH_KEY=$out
+}
+
+# one line of curl's config: a form field taken literally (no @ or < file, no ;type=). In a quoted config value curl reads
+# \\ \" \r and \n.
+push_field() {  # name value
+  local +x word=
+  word=$(printf '%s\n' "$2" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e "s/$(printf '\r')/\\\\r/g" |
+    awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }')
+  printf 'form-string = "%s=%s"\n' "$1" "$word"
+}
+
+# push_pct_decode <text>: prints it percent-decoded once. Fails on a bad or cut-off escape and on %00 (which bash
+# cannot hold). The \x comes from a variable: a backslash written in ${//} is read differently by bash 3.2 and 5.
+push_pct_decode() {
+  local LC_ALL=C s=$1 bs='\x' out
+  case $s in *%*) ;; *) printf '%s' "$s"; return 0 ;; esac
+  [[ $s =~ %([^0-9A-Fa-f]|.[^0-9A-Fa-f]|.?$) ]] && return 1
+  case $s in *%00*) return 1 ;; esac
+  out=$(printf '%b' "${s//%/$bs}"; printf x) || return 1
+  printf '%s' "${out%x}"
+}
+
+# An Attach tap link (shortcuts://run-shortcut?name=Attach&input=text&text=T) puts T after the attach command on the
+# clipboard, so every T, percent-decoded once, may hold only a session name's characters. Any shortcuts:// link counts,
+# whatever its path (run-shortcut, x-callback-url/run-shortcut, run-shortcut/), and the query ends at a # as a URL
+# parser ends it. Each key and value is decoded before it is read (t%65xt= is text=, %41ttach is Attach), the name in
+# any case, and every name= and text= counts, so a second text= or name= cannot hide a first. Fails on a bad Attach
+# link; other links pass.
+push_check_attach() {  # url
+  local LC_ALL=C url=$1 lower q part key val attach='' bad=''
+  local -a parts texts
+  lower=$(printf '%s' "$url" | tr '[:upper:]' '[:lower:]')
+  case $lower in shortcuts://*\?*) ;; *) return 0 ;; esac
+  q=${url#*\?}; q=${q%%#*}
+  texts=()
+  IFS='&' read -ra parts <<< "$q"       # read, not $q unquoted: a * in the link must not glob
+  for part in ${parts[@]+"${parts[@]}"}; do
+    key=$(push_pct_decode "${part%%=*}") || { bad=1; continue; }
+    case $part in *=*) val=${part#*=} ;; *) val='' ;; esac
+    key=$(printf '%s' "$key" | tr '[:upper:]' '[:lower:]')
+    case $key in
+      name) val=$(push_pct_decode "$val") || { bad=1; continue; }
+            [ "$(printf '%s' "$val" | tr '[:upper:]' '[:lower:]')" != attach ] || attach=1 ;;
+      text) texts+=("$val") ;;
+    esac
+  done
+  [ -n "$attach" ] || return 0
+  [ -z "$bad" ] || return 1
+  for val in ${texts[@]+"${texts[@]}"}; do
+    case $val in *[!A-Za-z0-9._:%-]*) return 1 ;; esac
+    val=$(push_pct_decode "$val") || return 1
+    case $val in *[!A-Za-z0-9._:-]*) return 1 ;; esac
+  done
+  return 0
+}
+
+verb_push() {
+  set +a +x +v                        # a caller's SHELLOPTS must not export or trace a key
+  [ $# -ge 2 ] && [ $# -le 6 ] || push_usage "takes 2 to 6 arguments"
+  local title=$1 message=$2 priority=${3:-0} url=${4:-} url_title=${5:-} html=${6:-} rc code
+  [ -n "$title" ] && [ -n "$message" ] || push_usage "TITLE and MESSAGE are needed"
+  case $priority in -1|0|1) ;; *) push_usage "PRIORITY must be -1, 0 or 1" ;; esac
+  case $url in *[[:cntrl:]]*) push_usage "URL has a control character" ;; esac
+  [ -z "$url" ] || [[ $url =~ ^($PUSH_SCHEMES)://. ]] || push_usage "URL must start with http://, https:// or shortcuts://"
+  push_check_attach "$url" || push_usage "an Attach link's text may hold only A-Z a-z 0-9 . _ : -"
+  [ -z "$url_title" ] || [ -n "$url" ] || push_usage "URL_TITLE needs a URL"
+  case $html in ''|html) ;; *) push_usage "the sixth argument is html or empty" ;; esac
+  [ -z "$html" ] || push_check_html "$message" ||
+    push_usage "a link in an html message must start with http:// or https://; give a shortcuts:// link as the URL"
+  printf '%s' "$title" | push_check_secret TITLE || exit
+  printf '%s' "$message" | push_checked_text | push_check_secret MESSAGE || exit
+  printf '%s' "$url_title" | push_check_secret URL_TITLE || exit
+  # shellcheck disable=SC2154 # cfg_ names are set by lib/config.sh
+  if [ "$cfg_push_backend" = none ]; then echo "pocket: push: $PUSH_OFF" >&2; return 0; fi
+
+  unset PUSH_KEY                      # a value from the environment would stay exported
+  local +x user='' token='' config='' reply=''
+  push_key push_user_key_command; user=$PUSH_KEY
+  push_key push_app_token_command; token=$PUSH_KEY
+  unset PUSH_KEY
+  config=$(
+    push_field token "$token"
+    push_field user "$user"
+    push_field title "$title"
+    push_field message "$message"
+    push_field priority "$priority"
+    [ -z "$url" ] || push_field url "$url"
+    [ -z "$url_title" ] || push_field url_title "$url_title"
+    [ -z "$html" ] || push_field html 1
+  )
+  # -q first: no .curlrc, which could trace the request. The last line of what comes back is the HTTP code.
+  reply=$(printf '%s\n' "$config" | curl -q -sS --max-time 15 -o /dev/null -w '\n%{http_code}' -K - "$PUSH_URL" 2>&1); rc=$?
+  if [ $rc -ne 0 ]; then
+    reply=${reply%$'\n'*}
+    while [[ $reply == *$'\n' ]]; do reply=${reply%$'\n'}; done
+    reply=${reply//"$token"/[redacted]}
+    reply=${reply//"$user"/[redacted]}
+    push_die "$(printf '%s' "$reply" | redact | tr '\n' ' ' | tr -d '[:cntrl:]')"
+  fi
+  code=${reply##*$'\n'}
+  [ "$code" = 200 ] || push_die "Pushover returned HTTP $(printf '%s' "$code" | tr -cd '0-9')"
+}
+
+NOTICE_NL=$'\037'   # a newline in a message on its way to the notify host: no field can hold it (ask refuses control bytes)
+
+# send_notice <errfile> <title> <message> <url> <url title>: one notification by the configured path, abandoned after
+# NOTIFY_LIMIT seconds. Returns the sender's exit status. The caller checks that notify is not none.
+send_notice() {
+  local err=$1 title=$2 message=$3 link=$4 link_title=$5 pid watchdog rc here=''
+  if [ "$cfg_notify" = pushover ] && [ -z "$cfg_notify_host" ]; then
+    here=yes
+    message=${message//"$NOTICE_NL"/$'\n'}
+    # a stopped run sends from inside the ssh door: without this the push would be read as a call from the device
+    ( unset SSH_ORIGINAL_COMMAND SSH_CONNECTION; exec "$BASH" -p "$0" push "$title" "$message" 0 "$link" "$link_title" html ) > /dev/null 2> "$err" &
+  else
+    printf '%s\n' "$title" "$message" 0 "$link" "$link_title" |
+      "$NOTIFY_SSH" -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \
+        "$cfg_notify_host" "$NOTIFY_REMOTE" > /dev/null 2> "$err" &
+  fi
+  pid=$!
+  # a local push has children of its own (curl, a key command): they are ended with it
+  # debt: only direct children are ended: curl (capped at 15 s) or a key command a level further down can outlive the limit
+  ( sleep "$NOTIFY_LIMIT"; [ -z "$here" ] || pkill -P "$pid" 2>/dev/null; kill "$pid" 2>/dev/null ) 2>/dev/null &
+  watchdog=$!
+  disown "$watchdog" 2>/dev/null
+  { wait "$pid"; rc=$?; } 2>/dev/null
+  pkill -P "$watchdog" 2>/dev/null; kill "$watchdog" 2>/dev/null
+  return "$rc"
+}
+
+# A run stopped at the limit sends one push, the entry's title and the line, with no link. It never changes the run's
+# outcome, and the entry's own push record (what became of the ask's notification) stays.
+notify_stopped() {  # id
+  local err rc title
+  [ "$cfg_notify" = none ] && return 0
+  err=$(mktemp "$RUN_DIR/tmp.XXXXXX") || return 0
+  title=$(headline "$(meta_get "$1" label)" "$(meta_get "$1" mark)" "$(title_cut "$(meta_get "$1" why | redact)")")   # redact before the cut
+  send_notice "$err" "$title" "$(html_escape "$(stopped_note "$1")")" '' ''; rc=$?
+  [ "$rc" -eq 0 ] || echo "pocket: $1 was stopped, but the notification was not sent (exit $rc): $(redact < "$err" | head -c 200 | tr -d '[:cntrl:]')" >&2
+  rm -f "$err"
+  return 0
+}
+
+# "shortcuts:" in a field of our own push is broken up, since push refuses that text in html (push_check_html)
+break_links() { sed -E 's/([Ss][Hh][Oo][Rr][Tt][Cc][Uu][Tt][Ss]):/\1 :/g'; }
+
+notify_phone() {  # id who item why label does mark; never fails the ask: the entry is already queued
+  local id=$1 who=$2 item=$3 why=$4 label=$5 does=$6 mark=$7 err rc title message link needs nl=$NOTICE_NL
+  [ "$cfg_notify" = none ] && return 0
+  flush_unread   # before the first $(...): the title and the message are built from them
+  err=$(mktemp "$RUN_DIR/tmp.XXXXXX") || return 0
+  # the title says what this ask does, so two asks on one item never read alike; --why goes under it when --does leads
+  title=$(headline "$label" "$mark" "$(title_cut "$(what_line "$does" "$why" | redact)")")   # redact before the cut
+  needs=''; if is_handoff "$id"; then needs=$HANDOFF_NEEDS$nl; fi
+  message="$(buttons_of "$id")$nl$needs$(html_escape "$who" | break_links) · $(html_escape "$item") · $(date +%H:%M)"
+  # why is redacted, as the title is
+  [ -z "$does" ] || message="<b>$(html_escape "$(printf '%s' "$why" | redact)" | break_links)</b>$nl$message"
+  # shellcheck disable=SC2154 # cfg_ names are set by lib/config.sh
+  link="shortcuts://run-shortcut?name=${cfg_shortcut_name// /%20}&input=text&text=$id"
+  send_notice "$err" "$title" "$message" "$link" "Open in $cfg_shortcut_name"; rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "pocket: entry $id is queued, but the notification was not sent (exit $rc): $(redact < "$err" | head -c 200 | tr -d '[:cntrl:]')" >&2
+  fi
+  if [ "$cfg_notify" = pushover ] && [ "$rc" -eq 0 ] && grep -q -x -F "pocket: push: $PUSH_OFF" "$err"; then
+    # push_backend=none where the push ran: it ended well and sent nothing
+    echo "pocket: entry $id is queued, but the notification was not sent (push_backend=none)" >&2
+    record_push "$id" "$rc" "$err" off
+  else
+    record_push "$id" "$rc" "$err"
+  fi
+  rm -f "$err"
+  return 0
+}
+
+# bash 3.2 (macOS /bin/bash) keeps what it could not write to a reader that has gone, and puts it in its next output: a
+# file, a $(...), the push. Call this before output that is kept, to let it out to /dev/null; printf '' would not.
+flush_unread() { echo > /dev/null; }
+# The push outcome, kept per entry in <id>.push and shown by `pocket result`: "push: sent" or
+# "push: NOT sent (exit N: the notify command's last stderr line, redacted)". Never fails the ask.
+record_push() {  # id rc errfile [off: it ended well and sent nothing]
+  local id=$1 rc=$2 err=$3 last
+  flush_unread
+  if [ "${4:-}" = off ]; then
+    echo "push: NOT sent (push_backend=none)" > "$RUN_DIR/$id.push" 2>/dev/null
+  elif [ "$rc" -eq 0 ]; then
+    echo "push: sent" > "$RUN_DIR/$id.push" 2>/dev/null
+  else
+    last=$(grep -v '^[[:space:]]*$' "$err" | tail -n 1 | redact | head -c 200 | tr -d '[:cntrl:]')   # redact before the cut
+    echo "push: NOT sent (exit $rc${last:+: $last})" > "$RUN_DIR/$id.push" 2>/dev/null
+  fi
+  return 0
+}
+
+verb_ask() {
+  local item='' who='' why='' label='' does='' mark='' field id n reason old='' kind=ask cwd='' has_cwd='' quoted_cwd
+  while [ $# -gt 0 ]; do
+    if [ "$1" = --handoff ]; then kind=handoff; shift; continue; fi   # a flag: Go never runs this entry; the phone copies it
+    [ $# -ge 2 ] || refuse "ask: $1 needs a value"
+    case $1 in
+      --item) item=$2 ;; --who) who=$2 ;; --why) why=$2 ;;
+      --cwd) cwd=$2; has_cwd=yes ;;
+      --label) [[ $2 =~ $LABEL_RE ]] || refuse_tap "ask: --label must be 1 to 12 letters, digits or '-'"
+        label=$2 ;;
+      --does) ! hidden_chars "$2" || refuse_tap "ask: --does has an invisible or direction-changing Unicode character"
+        { [ -n "$2" ] && [ ${#2} -le 200 ] && [[ $2 != *[[:cntrl:]]* ]]; } ||
+          refuse_tap "ask: --does must be one line of 200 characters at most"
+        does=$2 ;;
+      --mark) [ "$2" = release ] || [ "$2" = spend ] || refuse_tap "ask: --mark must be release or spend"
+        mark=$2 ;;
+      --replaces) [[ $2 =~ ^[0-9a-f]{8}$ ]] || refuse "ask: --replaces must be an entry id"; old=$2 ;;
+      *) refuse "ask: unknown option" ;;
+    esac
+    shift 2
+  done
+  if [ -n "$has_cwd" ]; then
+    [ "$kind" = handoff ] || refuse "ask: --cwd needs --handoff"
+    [[ $cwd = /* ]] || refuse "ask: --cwd must be an absolute path"
+    [ ${#cwd} -le "$MAX_TEXT" ] || refuse "ask: --cwd is over $MAX_TEXT bytes"
+    [[ $cwd != *[[:cntrl:]]* ]] || refuse "ask: --cwd must be one line without control characters"
+  fi
+  [[ $item =~ ^[a-z0-9][a-z0-9-]{0,80}$ ]] || refuse "ask: --item must be a queue item id"
+  [[ $who =~ $WHO_RE ]] || refuse "ask: --who must be a session name"
+  ! hidden_chars "$why" || refuse "ask: --why has an invisible or direction-changing Unicode character"
+  [ -n "$why" ] && [ ${#why} -le 200 ] && [[ $why != *[[:cntrl:]]* ]] || refuse "ask: --why must be one line of 200 characters at most"
+  for field in why does label; do
+    if printf '%s' "${!field}" | holds_secret; then refuse_tap "ask: --$field looks like it holds a secret"; fi
+  done
+  mkdir -p "$RUN_DIR" && chmod 700 "$STATE_DIR" "$RUN_DIR" 2>/dev/null || exit 1
+  tmp=$(mktemp "$RUN_DIR/tmp.XXXXXX") || exit 1
+  held=                                       # the lock of a replaced entry, until the new one is queued
+  trap 'rm -f "$tmp" "$tmp.meta" ${held:+"$held"}' EXIT        # global on purpose: the trap runs after this function returns
+  cat > "$tmp" || refuse "ask: could not read the command text"
+  [ -n "$(tr -d '[:space:]' < "$tmp")" ] || refuse "ask: the command text is empty"
+  if [ -n "$has_cwd" ]; then
+    # Stock interactive zsh reads # as a word, so a bash comment can close the conditional early.
+    # Treat opening quotes at a word boundary the same way, without rejecting hashes inside words.
+    if LC_ALL=C grep -Eq "(^|[[:space:];&|()])['\"]*#" "$tmp"; then
+      echo 'pocket: ask: a # comment reads differently in bash and in an interactive zsh; drop the comment, or hand off without --cwd' >&2
+      exit 64
+    fi
+    # Parse the original text alone before embedding it in the conditional.
+    if ! "$BASH" -n "$tmp" >/dev/null 2>&1; then
+      echo "pocket: ask: the command must be valid shell by itself to carry a folder" >&2
+      exit 64
+    fi
+    # The conditional has no brace group: zsh can treat a } argument as a group terminator.
+    # Bypass a user's cd function, which could report success without changing folders.
+    quoted_cwd=${cwd//\'/\'\\\'\'}
+    if { printf "if builtin cd '%s'; then\n" "$quoted_cwd"; cat "$tmp" && printf '\nfi\n'; } > "$tmp.meta" && mv "$tmp.meta" "$tmp"; then
+      :
+    else
+      refuse "ask: could not add the working directory"
+    fi
+    # A trailing continuation or unfinished heredoc can consume the added closing fi.
+    if ! "$BASH" -n "$tmp" >/dev/null 2>&1; then
+      echo "pocket: ask: the command must be valid shell by itself to carry a folder" >&2
+      exit 64
+    fi
+  fi
+  n=$(wc -c < "$tmp" | tr -d ' ')
+  [ "$n" -le "$MAX_TEXT" ] || refuse "ask: the command text is $n bytes, over $MAX_TEXT"
+  [ "$(tr -d '\000' < "$tmp" | wc -c | tr -d ' ')" = "$n" ] || refuse "ask: the command text has a NUL byte"
+  reason=$(text_problem < "$tmp") && refuse "ask: $reason"
+  reason=$(blank_run_problem < "$tmp") && refuse "ask: $reason"
+  if holds_secret < "$tmp"; then refuse "ask: the command text looks like it holds a secret"; fi
+  # A handoff skips only the never-queue list: it is handed to you to run, never run here (run refuses it). Every other
+  # check above still applies, so what you paste reads as it runs and holds nothing secret-like.
+  if [ "$kind" = ask ] && reason=$(deny_problem < "$tmp"); then echo "refused: $reason" >&2; exit 2; fi   # no entry is written
+  # The old entry is locked before the new one is written, so no tap can run it from here on. A write that fails lets it go.
+  if [ -n "$old" ]; then
+    take_pending "$old" "$who" "nothing queued" "ask: "
+    held=$RUN_DIR/$old.lock
+  fi
+  while :; do
+    id=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
+    [ -e "$RUN_DIR/$id.cmd" ] || [ -e "$RUN_DIR/$id.meta" ] || break
+  done
+  # The fingerprint comes first, before any line that holds the asker's words, and covers the file's own bytes.
+  { printf 'text %s\n' "$(sha < "$tmp")"
+    printf 'who %s\nitem %s\ncreated %s\nwhy %s\n' "$who" "$item" "$(date +%s)" "$why"
+    [ -z "$label" ] || printf 'label %s\n' "$label"
+    [ -z "$does" ] || printf 'does %s\n' "$does"
+    [ -z "$mark" ] || printf 'mark %s\n' "$mark"
+    [ "$kind" = ask ] || printf 'kind %s\n' "$kind"
+  } > "$tmp.meta"
+  local unwritten="ask: could not write the entry${old:+; $old is not replaced and still waits}"
+  # From here the entry is queued, or about to be: a reader that closes our output early (2>&1 | head -1) must not end the
+  # ask before its push and the push record. Not quiet_pipe: that would also drop a "Broken pipe" line a reader that stays should see.
+  trap '' PIPE
+  { ln "$tmp.meta" "$RUN_DIR/$id.meta" && ln "$tmp" "$RUN_DIR/$id.cmd"; } || refuse "$unwritten"
+  chmod 444 "$RUN_DIR/$id.meta" "$RUN_DIR/$id.cmd"
+  echo pending > "$RUN_DIR/$id.status" || refuse "$unwritten"
+  if [ -n "$old" ]; then
+    held=                                     # the old entry stays locked, whatever happens next
+    end_entry "$old" superseded "$id" ||
+      echo "pocket: ask: $id is queued; $old could not be marked replaced, but its lock keeps it from running" >&2
+  fi
+  echo "$id"
+  # the phone's card shows CARD_LINE characters of each line: say so, so a caller can shorten its own (the ask still waits)
+  if [ -n "$does" ]; then
+    char_cut "$(headline "$label" "$mark" "$does")" "$CARD_LINE"
+    [ "$CHARS" -le "$CARD_LINE" ] || echo "pocket: ask: the card's first line (mark, label and --does) shows $CARD_LINE characters; Full command has it whole" >&2
+    char_cut "$why" "$CARD_LINE"
+  else
+    echo "pocket: ask: no --does, so the push and card lead with --why; add --does \"<what it does>\" so two asks on one item read differently" >&2
+    char_cut "$(headline "$label" "$mark" "$why")" "$CARD_LINE"
+    [ "$CHARS" -le "$CARD_LINE" ] || echo "pocket: ask: the card's first line (mark, label and --why) shows $CARD_LINE characters; Full command has it whole" >&2
+  fi
+  [ -z "$does" ] || [ "$CHARS" -le "$CARD_LINE" ] || echo "pocket: ask: the card's second line (--why) shows $CARD_LINE characters; Full command has it whole" >&2
+  notify_phone "$id" "$who" "$item" "$why" "$label" "$does" "$mark"
+}
+
+# quiet_pipe <command...>: runs it, dropping only the "Broken pipe" lines from stderr, and returns its status. A reader
+# that stops early (head -1) is no error, but with SIGPIPE ignored every write that then fails is reported.
+quiet_pipe() {
+  { "$@" 2>&1 >&3 3>&- | grep -v 'Broken pipe' >&2; return "${PIPESTATUS[0]}"; } 3>&1
+}
+
+verb_show() { quiet_pipe show_entry "$1"; }
+show_entry() {
+  local text hash
+  need_id "$1"; entry_exists "$1"; still_shown "$1"
+  read_text "$1"
+  hash=$(printf '%s' "$text" | sha)
+  printf '%s %s\n' "$1" "$hash"
+  entry_lead "$1"
+  printf 'from %s on %s\n\n' "$(meta_get "$1" who)" "$(meta_get "$1" item)"
+  printf '%s' "$text"
+}
+
+# The shortcut reads an entry in four parts. `card` is the prompt of its one popup: two short lines, what the ask does
+# (mark, label, then --does, or --why with none: the push's title too, so two asks on one item read differently), then
+# --why or, with no --does, what Go and Skip do; a handled entry's second line says how it ended. Each line is cut at CARD_LINE characters, so Go, Skip and Full command fit under them
+# on an iPhone's sheet at a large text size. `full` is the Full command view: the whole
+# lead, who asked and on what, the command and a finished entry's first lines of output. `hash` is what the shortcut
+# passes to run and never shows, and `text` is the bare command (shortcuts made before `full`). The cuts are for display
+# only: the hash, and run, always cover the whole stored text. Counted in characters, never splitting one (char_cut).
+CARD_LINE=60           # characters of each card line; pocket ask says on stderr when it cuts one
+CARD_WHOLE=160         # characters of output shown in the full view, its first CARD_OUT_LINES lines cut together
+CARD_OUT_LINES=3
+
+# card_line <text>: the text, cut to CARD_LINE characters with " …" when it is longer
+card_line() {
+  char_cut "$1" "$CARD_LINE"
+  if [ "$CHARS" -le "$CARD_LINE" ]; then printf '%s\n' "$1"; else printf '%s …\n' "${1:0:CUT}"; fi
+}
+
+# what an ask does, its first line on the card and the push: --does, or --why when it has none
+what_line() { if [ -n "$1" ]; then printf '%s' "$1"; else printf '%s' "$2"; fi; }   # does why
+
+# the card's second line: how a handled entry ended, else --why under a --does line, else what Go and Skip do
+status_line() {
+  handled_line "$1" "$(status_of "$1")" && return
+  if [ -n "$(meta_get "$1" does)" ]; then meta_get "$1" why; else printf 'Waiting: %s' "$(buttons_of "$1")"; fi
+}
+
+verb_card() {
+  need_id "$1"; entry_exists "$1"; still_shown "$1"; check_waiting "$1"
+  card_line "$(headline "$(meta_get "$1" label)" "$(meta_get "$1" mark)" "$(what_line "$(meta_get "$1" does)" "$(meta_get "$1" why)")")"
+  card_line "$(status_line "$1")"
+}
+
+verb_full() {
+  local text line out
+  need_id "$1"; entry_exists "$1"; still_shown "$1"
+  read_text "$1"
+  entry_lead "$1"
+  line=$(handled_line "$1" "$(status_of "$1")") || line="Waiting: $(buttons_of "$1")"
+  printf '%s\n' "$line"
+  [ ! -f "$RUN_DIR/$1.reason" ] || echo "refused: $(cat "$RUN_DIR/$1.reason")"
+  printf 'from %s on %s\n\n' "$(meta_get "$1" who)" "$(meta_get "$1" item)"
+  printf '%s\n' "$text"
+  [ -s "$RUN_DIR/$1.out" ] || return 0
+  # bytes first (char_cut walks them one by one), then no control bytes but newline and tab
+  out=$(head -n "$CARD_OUT_LINES" "$RUN_DIR/$1.out" | head -c 1000 | tr -d '\000-\010\013-\037\177')
+  char_cut "$out" "$CARD_WHOLE"
+  [ "$CHARS" -le "$CARD_WHOLE" ] || out="${out:0:CUT} …"
+  printf '\n--- output\n%s\n' "$out"
+}
+verb_hash() {   # no trailing newline: Shortcuts splices the result into the next command; a handoff has no hash for Go to send
+  local text; need_id "$1"; entry_exists "$1"; still_shown "$1"
+  check_waiting "$1"      # a waiting handoff is checked before it answers
+  if is_handoff "$1"; then printf handoff; return; fi
+  read_text "$1"; printf '%s' "$(printf '%s' "$text" | sha)"
+}   # no trailing newline: Shortcuts splices the result into the next command
+verb_text() { local text; need_id "$1"; entry_exists "$1"; still_shown "$1"; read_text "$1"; printf '%s' "$text"; }
+
+# copy: a handoff's text, to be put on the phone's clipboard; after the first copy it stays copyable until withdrawn.
+# The text checks run again, as run's do: the entry may have been edited since ask, and what is pasted must read as it runs.
+verb_copy() {
+  local text reason st
+  need_id "$1"; entry_exists "$1"
+  is_handoff "$1" || refuse "copy takes a handoff; Go runs an ask"
+  st=$(status_of "$1")                             # only a pending handoff can expire
+  refuse_ended "$1" "$st"
+  case $st in pending|handed) ;; *) refuse_handled "$1" ;; esac
+  read_text "$1"   # checked before the lock, as run does, so a refusal leaves the entry free for Skip
+  reason=$(printf '%s' "$text" | text_problem) && refuse "$reason"
+  reason=$(printf '%s' "$text" | blank_run_problem) && refuse "$reason"
+  if printf '%s' "$text" | holds_secret; then refuse "the command text looks like it holds a secret"; fi
+  if [ "$st" = handed ]; then
+    # No lock or status write: preserve the first copy time and never restore a withdrawn entry.
+    [ "$(status_of "$1")" = handed ] || refuse_handled "$1"
+    printf '%s\n' "$(handled_line "$1" handed)" >&2
+    printf '%s' "$text"
+    return
+  fi
+  take_lock "$1" || refuse_handled "$1"
+  [ "$(status_of "$1")" = pending ] || refuse_handled "$1"
+  echo handed > "$RUN_DIR/$1.status"
+  printf '%s' "$text"
+}
+
+verb_skip() {
+  need_id "$1"; entry_exists "$1"
+  [ "$(status_of "$1")" = pending ] || report_handled "$1"
+  take_lock "$1" || report_handled "$1"
+  [ "$(status_of "$1")" = pending ] || report_handled "$1"
+  echo skipped > "$RUN_DIR/$1.status"
+  print_result "$1"
+}
+
+refuse_go_on_handoff() {  # id; Go never runs a handoff
+  [ "$(status_of "$1")" = pending ] || report_handled "$1"
+  check_waiting "$1"
+  refuse_tap "$OLD_SHORTCUT"
+}
+# A run that cannot be set up never starts the command. Output and exit code go before the status, as in verb_run.
+run_unprepared() {
+  echo "pocket could not prepare the run; the command was not started" > "$RUN_DIR/$1.out"
+  echo 1 > "$RUN_DIR/$1.rc"
+  echo failed > "$RUN_DIR/$1.status"
+  print_result "$1"
+  exit 1
+}
+verb_run() {
+  local id=$1 given=$2 reason text actual created started work script_bash pid writer watchdog rc status timed cut _
+  need_id "$id"
+  # A Shortcut whose Go reaches a handoff (one from before handoffs, or one whose If could not branch) sends what hash
+  # printed, "handoff", in the hash's place. A pending handoff's kind is checked before the hash, so it hears what to do,
+  # not "not a hash"; a handled or expired one still says how it ended.
+  if [ -f "$RUN_DIR/$id.meta" ] && is_handoff "$id"; then refuse_go_on_handoff "$id"; fi
+  need_hash "$given"; entry_exists "$id"
+  # again, now the entry is known to exist: one written after the check above must never reach the run below
+  if is_handoff "$id"; then refuse_go_on_handoff "$id"; fi
+  [ "$(status_of "$id")" = pending ] || report_handled "$id"     # status_of marks a stale entry expired before the age check below sees it
+  created=$(meta_get "$id" created)
+  [[ $created =~ ^[0-9]+$ ]] || refuse "the entry has no creation time"
+  [ $(( $(date +%s) - created )) -le "$MAX_AGE" ] || refuse_tap "$EXPIRED"
+  read_text "$id"                                   # the bytes that are hashed are the bytes that run
+  reason=$(printf '%s' "$text" | text_problem) && refuse "$reason"
+  reason=$(printf '%s' "$text" | blank_run_problem) && refuse "$reason"
+  actual=$(printf '%s' "$text" | sha)
+  [ "$actual" = "$given" ] || refuse "the hash does not match the text on file"
+  take_lock "$id" || report_handled "$id"
+  [ "$(status_of "$id")" = pending ] || report_handled "$id"
+  if reason=$(printf '%s' "$text" | deny_problem); then   # again here: the entry may have been edited since ask
+    echo "$reason" > "$RUN_DIR/$id.reason"
+    echo refused > "$RUN_DIR/$id.status"
+    print_result "$id"
+    exit 2
+  fi
+  started=$(date +%s) || run_unprepared "$id"
+  printf '%s %s %s\n' "$started" "$LIMIT" "$GRACE" > "$RUN_DIR/$id.started" || run_unprepared "$id"
+  echo running > "$RUN_DIR/$id.status"
+
+  work=$(mktemp -d "$RUN_DIR/$id.work.XXXXXX") || run_unprepared "$id"
+  script_bash=/opt/homebrew/bin/bash; [ -x "$script_bash" ] || script_bash=$(command -v bash)
+  # BEGIN CHECKOUT TEST SEAM
+  # tests/helpers/suite.sh marks its old bash this way, to stand in for a Mac without Homebrew's
+  [ ! -e "$(command -v bash).no-homebrew" ] || script_bash=$(command -v bash)
+  # END CHECKOUT TEST SEAM
+  mkfifo "$work/pipe" || run_unprepared "$id"
+  # The raw output is not yet redacted, so it never has a name while it holds anything: 7 writes it, 8 reads it, and the
+  # name is gone before the command starts. The system frees it when the last holder ends, however that happens.
+  { exec 7> "$work/raw" && exec 8< "$work/raw" && rm -f "$work/raw"; } 2>/dev/null || run_unprepared "$id"
+  set -m                                            # the writer and the command each get their own process group
+  # The writer of the output file. The file-size limit is its alone, never the command's, whose files are not limited.
+  # With SIGXFSZ ignored, a write past the limit fails: that marks the output cut, and the rest is read and thrown
+  # away, so the command never blocks or gets SIGPIPE.
+  ( ulimit -f "$MAX_RAW_KB"; trap '' XFSZ
+    exec < "$work/pipe" 8<&-
+    cat >&7 || : > "$work/cut"
+    exec cat 7>&- ) > /dev/null 2>&1 &
+  writer=$!
+  ( exec 7>&- 8<&-
+    cd "$HOME" || exit 1
+    export PATH="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$HOME/.local/bin"   # last: nothing that resolves today changes; tools you installed there are found
+    exec "$script_bash" -c "$text" ) < /dev/null > "$work/pipe" 2>&1 &   # the bytes in memory, hashed above; stdin is empty so no command can eat a later line
+  pid=$!
+  set +m
+  echo "$pid" > "$RUN_DIR/$id.pgid"
+  ( exec 7>&- 8<&-
+    sleep "$LIMIT"; [ -e "$work/finished" ] && exit 0
+    : > "$work/timedout"; kill -TERM -- "-$pid" 2>/dev/null; sleep "$GRACE"; kill -KILL -- "-$pid" 2>/dev/null ) 2>/dev/null &
+  watchdog=$!
+  disown "$watchdog" 2>/dev/null
+  { wait "$pid"; rc=$?; } 2>/dev/null           # the shell reports a killed job on stderr; a timeout is not an error here
+  : > "$work/finished"
+  pkill -P "$watchdog" 2>/dev/null; kill "$watchdog" 2>/dev/null
+  kill -KILL -- "-$pid" 2>/dev/null                 # anything the command left behind
+  # The writer ends by itself at end of file. A process that left the command's group may still hold the pipe, so give
+  # it a second to take what is there and then stop it.
+  for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$writer" 2>/dev/null || break; sleep 0.1; done
+  { kill -KILL -- "-$writer"; wait "$writer"; } 2>/dev/null
+  cut=no; [ -e "$work/cut" ] && cut=yes
+  timed=no; [ -e "$work/timedout" ] && { timed=yes; rc=124; }
+  if [ "$rc" -eq 0 ]; then status=done; else status=failed; fi
+  { redact <&8 | head -c "$MAX_OUT"
+    [ "$cut" = yes ] && printf '\n[output cut at %s MB]\n' $((MAX_RAW_KB / 1024))
+    [ "$timed" = yes ] && printf '\n[stopped after %s seconds]\n' "$LIMIT"; } > "$RUN_DIR/$id.out"
+  exec 7>&- 8<&-                                    # nothing started from here on can read the raw output
+  echo "$rc" > "$RUN_DIR/$id.rc"
+  [ "$timed" = no ] || echo "$LIMIT" > "$RUN_DIR/$id.stopped"   # before the status, so a reader never sees a stopped run as merely failed
+  echo "$status" > "$RUN_DIR/$id.status"
+  rm -rf "$work"
+  [ "$timed" = no ] || notify_stopped "$id"
+  print_result "$id"
+}
+
+# the one line that says a run was stopped at the limit
+stopped_note() { printf 'stopped at the run limit (%s s), not finished: run it from a terminal' "$(cat "$RUN_DIR/$1.stopped")"; }
+
+# What / Why / Do first (plain text: Show Result renders no markup), then the status, exit code and output set apart.
+print_result() {
+  local st what next
+  st=$(status_of "$1")
+  what=$st
+  case $st in
+    done|failed)  what="ran (exit $(cat "$RUN_DIR/$1.rc"))" ;;
+  esac
+  case $st in
+    done|skipped|withdrawn) next="nothing" ;;
+    superseded)   next="use the newer request ($(cat -- "$RUN_DIR/$1.withdrawn"))" ;;
+    pending)      if is_handoff "$1"; then next="copy it from the card and run it yourself, or Skip"; else next="tap Go to run it, or Skip"; fi ;;
+    handed)       what="handed off"; next="run it yourself, if you have not yet"
+                  if is_handoff "$1"; then next="copy it again from the card and run it yourself, or withdraw it"; fi ;;
+    running)      if run_past_end "$1"; then next="pocket was stopped before this run ended; whether the command finished is not known: check by hand"
+                  else next="wait for it to finish"; fi ;;
+    expired)      next="ask again if it is still needed" ;;
+    *)            next="check the output below" ;;
+  esac
+  if [ -f "$RUN_DIR/$1.stopped" ]; then   # stopped at the run limit: not finished, whatever the command had done by then
+    what="stopped at the limit (exit $(cat "$RUN_DIR/$1.rc"))"
+    next=$(stopped_note "$1")
+  fi
+  printf 'What: %s on %s: %s\nWhy: %s\n' "$(meta_get "$1" who)" "$(meta_get "$1" item)" "$what" "$(meta_get "$1" why)"
+  [ -f "$RUN_DIR/$1.reason" ] && echo "refused: $(cat "$RUN_DIR/$1.reason")"
+  # the why of a withdrawn entry (no line when none was given), or the id that replaced it
+  grep -qs . "$RUN_DIR/$1.withdrawn" && echo "$st: $(withdrawn_text "$1")"
+  printf 'Do: %s\n\nstatus %s\n' "$next" "$st"
+  [ -f "$RUN_DIR/$1.rc" ] && echo "exit $(cat "$RUN_DIR/$1.rc")"
+  [ -f "$RUN_DIR/$1.push" ] && cat "$RUN_DIR/$1.push"
+  if [ -f "$RUN_DIR/$1.out" ]; then echo "--- output"; cat "$RUN_DIR/$1.out"; fi
+}
+verb_result() { need_id "$1"; entry_exists "$1"; quiet_pipe print_result "$1"; }
+
+# ---- key add: let one device public key into authorized_keys as ONE forced-command line:
+#   restrict,command="<home>/.local/bin/pocket --door" ssh-ed25519 ...
+# so the device can run only pocket's verbs. The device makes its own key (the Shortcuts action "Run Script Over SSH"
+# holds it), so this takes the PUBLIC key and no private key ever exists here. The key must be exactly one line that
+# ssh-keygen accepts. Safe to rerun: an old line is updated once. It only changes the key line; install.sh installs the program.
+# Prints fingerprints, never key text.
+key_die() { echo "pocket: key add: $1" >&2; exit 1; }
+# key_lines <authorized_keys> <type> <blob> <bin> [rewrite]: one "<line number> fine|old|open" per matching key.
+# rewrite emits the file with old commands updated, preserving other bytes. fine/old require one restrict, one
+# command= naming <bin> --door, bare <bin> or phone beside it, and nothing else
+# but from=, expiry-time= and the no- options below. Anything else, options that don't parse included, is open.
+key_lines() {
+  local final_nl=no
+  [ "${5:-}" != rewrite ] || { [ -n "$(tail -c 1 "$1")" ] || final_nl=yes; }
+  K_TYPE=$2 K_BLOB=$3 K_BIN=$4 K_PHONE=${4%/*}/phone K_ACTION=${5:-} K_NL=$final_nl LC_ALL=C awk '
+    function cut_at(s, sep,    i, c, q) {   # where the first sep outside double quotes is; 0: none, -1: an open quote
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (c == "\\" && substr(s, i + 1, 1) == "\"") i++
+        else if (c == "\"") q = !q
+        else if (!q && index(sep, c)) return i
+      }
+      return q ? -1 : 0
+    }
+    function value(o,    v, rest) {          # the text of name="text"; "\001" when it is not that shape
+      v = substr(o, index(o, "=") + 1)
+      if (v !~ /^".*"$/ || length(v) < 2) return "\001"
+      v = substr(v, 2, length(v) - 2); rest = v; gsub(/\\"/, "", rest)
+      if (index(rest, "\"")) return "\001"
+      gsub(/\\"/, "\"", v); return v
+    }
+    function quoted(v,    i, c, out) {
+      for (i = 1; i <= length(v); i++) {
+        c = substr(v, i, 1); out = out (c == "\"" ? "\\" : "") c
+      }
+      return "\"" out "\""
+    }
+    function fine(opts,    i, o, name, r, c, v, command) {
+      newopts = ""; old = 0
+      while (1) {
+        i = cut_at(opts, ",")
+        if (i < 0) return 0
+        o = i ? substr(opts, 1, i - 1) : opts
+        name = tolower(o); sub(/=.*/, "", name)
+        if (tolower(o) == "restrict") r++
+        else if (name == "command") {
+          v = value(o); command = ENVIRON["K_BIN"] " --door"
+          if (v != command && v != ENVIRON["K_BIN"] && v != ENVIRON["K_PHONE"]) return 0
+          if (v != command) {
+            old = 1
+            o = substr(o, 1, index(o, "=")) quoted(command)
+          }
+          c++
+        } else if (name == "from" || name == "expiry-time") { if (value(o) == "\001") return 0 }
+        else if (tolower(o) !~ /^no-(agent-forwarding|port-forwarding|pty|user-rc|x11-forwarding)$/) return 0
+        newopts = newopts (newopts == "" ? "" : ",") o
+        if (!i) return r == 1 && c == 1
+        opts = substr(opts, i + 1)
+      }
+    }
+    {
+      # Keep one pending record so a rewrite preserves the final newline without buffering the whole file.
+      if (ENVIRON["K_ACTION"] == "rewrite") {
+        if (NR > 1) printf "%s\n", pending
+        pending = $0
+      }
+      line = $0; sub(/\r$/, "", line); sub(/^[ \t]+/, "", line)
+      if (line == "" || line ~ /^#/) next
+      opts = ""; rest = line
+      if (line !~ /^(ssh-|ecdsa-|sk-|rsa-sha2-)/) {
+        i = cut_at(line, " \t")
+        if (i < 0) { if (index(line, ENVIRON["K_BLOB"])) print NR, "open"; next }
+        if (!i) next
+        opts = substr(line, 1, i - 1); rest = substr(line, i + 1); sub(/^[ \t]+/, "", rest)
+      }
+      split(rest, f, /[ \t]+/)
+      if (f[1] ~ /^rsa-sha2-(256|512)$/) f[1] = "ssh-rsa"   # sshd reads both as an RSA key
+      if (f[1] != ENVIRON["K_TYPE"] || f[2] != ENVIRON["K_BLOB"]) next
+      state = (opts != "" && fine(opts)) ? (old ? "old" : "fine") : "open"
+      if (ENVIRON["K_ACTION"] != "rewrite") print NR, state
+      else if (state == "old") {
+        match($0, /[^ \t]/); leading = RSTART - 1
+        pending = substr($0, 1, leading) newopts substr($0, leading + length(opts) + 1)
+      }
+    }
+    END {
+      if (ENVIRON["K_ACTION"] == "rewrite" && NR) printf "%s%s", pending, (ENVIRON["K_NL"] == "yes" ? "\n" : "")
+    }' "$1"
+}
+verb_key_add() {
+  local bin auth keytext info fp ktype kblob lines="" open seen backup nl=""
+  bin=${POCKET_BIN:-${PHONE_BIN:-$HOME/.local/bin/pocket}}
+  auth=${POCKET_AUTHORIZED_KEYS:-${PHONE_AUTHORIZED_KEYS:-$HOME/.ssh/authorized_keys}}
+  [ $# -eq 1 ] || key_die "give the device's public key file, or - for stdin"
+  if [ "$1" = - ]; then keytext=$(cat); else [ -f "$1" ] || key_die "no such file: $1"; keytext=$(cat -- "$1") || key_die "cannot read $1"; fi
+
+  # Exactly one key line, and a key ssh-keygen accepts.
+  keytext=${keytext%$'\n'}; keytext=${keytext%$'\r'}
+  case $keytext in *$'\n'*|'') key_die "expected exactly one public key line" ;; esac
+  case $keytext in ssh-*|ecdsa-*|sk-*) ;; *) key_die "that is not a public key line (it must start with ssh-)" ;; esac
+  key_work=""
+  tmp=$(mktemp) || key_die "cannot make a temp file"; trap 'rm -f "$tmp" "${key_work:-}"' EXIT     # temp paths are global for the trap
+  printf '%s\n' "$keytext" > "$tmp" || key_die "cannot write a temp file"
+  info=$(ssh-keygen -lf "$tmp" 2>/dev/null) || key_die "ssh-keygen does not accept that as a public key"
+  fp=$(awk '{print $2}' <<<"$info")
+
+  # Read before anything is touched: a refusal changes nothing.
+  read -r ktype kblob _ <<<"$keytext"
+  if [ -e "$auth" ]; then lines=$(key_lines "$auth" "$ktype" "$kblob" "$bin") || key_die "cannot read $auth"; fi
+  open=$(awk '$2 == "open" { printf "%s%s", sep, $1; sep = ", " }' <<<"$lines")
+  [ -z "$open" ] || key_die "nothing changed: line $open of $auth already holds this key, and pocket did not write it, so this key may be able to do more than approve. Remove each line named and run key add again."
+  # A spelling key_lines does not know: if ssh-keygen finds the key on more lines than it placed, refuse too.
+  seen=$(ssh-keygen -lf "$auth" 2>/dev/null | awk -v fp="$fp" '$2 == fp && $NF !~ /-CERT\)$/ { n++ } END { print n + 0 }')
+  [ "$seen" -le "$(grep -c . <<<"$lines")" ] || key_die "nothing changed: $auth already holds this key on a line pocket cannot read, so this key may be able to do more than approve. Remove that line and run key add again."
+
+  [ -x "$bin" ] || echo "pocket: key add: note: $bin is not installed yet; run pocket's install.sh" >&2
+
+  if [ -n "$lines" ] && ! awk '$2 == "old" { found=1 } END { exit !found }' <<<"$lines"; then
+    echo "already installed: $fp"
+    return 0
+  fi
+  if ! mkdir -p "$(dirname "$auth")" || ! touch "$auth"; then
+    key_die "cannot prepare $auth"
+  fi
+  # mktemp reserves a unique backup name even when two updates happen within the same second.
+  backup=$(mktemp "$auth.bak-pocket-$(date +%Y-%m-%d-%H%M%S).XXXXXX") || key_die "cannot back up $auth"
+  cp -p "$auth" "$backup" || key_die "cannot back up $auth"
+  if [ -n "$lines" ]; then
+    key_work=$(mktemp "$auth.new.XXXXXX") || key_die "cannot stage $auth"
+    if key_lines "$auth" "$ktype" "$kblob" "$bin" rewrite > "$key_work" &&
+      chmod 600 "$key_work" && mv -f "$key_work" "$auth"; then
+      echo "updated: $fp (backup of authorized_keys beside it)"
+    else
+      key_die "cannot replace $auth"
+    fi
+  else
+    chmod 600 "$auth" || key_die "cannot prepare $auth"
+    # keytext starts with the key type (checked above), so it carries no options of its own.
+    # A file that does not end in a newline would get this line glued onto its last one.
+    [ -z "$(tail -c 1 "$auth")" ] || nl=$'\n'
+    printf '%srestrict,command="%s --door" %s\n' "$nl" "$bin" "$keytext" >> "$auth" || key_die "cannot write $auth"
+    echo "installed: $fp (backup of authorized_keys beside it)"
+  fi
+}
+
+# ---- shortcut make: write and sign the approval or Attach Shortcut ----
+# ~/.config/pocket/hosts holds "<label> <host> <user>" lines, read with `read`, never sourced; blank and # lines are
+# skipped. Exit 2: the hosts file is refused, and nothing is written. Exit 3: no `shortcuts` command (only a Mac has
+# one), and the unsigned plist is kept. Exit 1: anything else failed, a sign included; the plist is kept, no .shortcut.
+# --reveal runs after everything is written: a failed `open` exits 1 with the files in place; off macOS it exits 0.
+shortcut_die() { echo "pocket: shortcut make: $1" >&2; exit "${2:-1}"; }
+verb_shortcut_make() {     # [attach] [--reveal]
+  local kind=approval name=$cfg_shortcut_name reveal url lower
+  # APFS ignores case, so shortcut_name=attach (or ATTACH) is the same file as Attach: refuse it on both paths
+  lower=$(printf '%s' "$cfg_shortcut_name" | tr '[:upper:]' '[:lower:]')
+  if [ "${1:-}" = attach ]; then
+    [ "$lower" != attach ] || shortcut_die "the approval shortcut is already named $cfg_shortcut_name, which is Attach's file; choose another shortcut_name first" 2
+    kind=attach; name=Attach; shift
+  else
+    [ "$lower" != attach ] || shortcut_die "shortcut_name $cfg_shortcut_name is the Attach shortcut's file; choose another shortcut_name first" 2
+  fi
+  reveal=${1:-}
+  local hosts=$HOME/.config/pocket/hosts line n=0 labels=" " rc dir plist signed icon
+  local -a fields triples
+  triples=()
+  if [ "$kind" = approval ]; then
+    _pocket_file_ok "$hosts"; rc=$?     # the same ownership and mode check as the config and deny files
+    [ $rc -ne 1 ] || shortcut_die "$hosts is missing: it names each computer, one '<label> <host> <user>' line each" 2
+    [ $rc -eq 0 ] || exit 2
+    while IFS= read -r line || [ -n "$line" ]; do
+      n=$((n + 1))
+      read -ra fields <<< "${line%$'\r'}"
+      case ${fields[0]:-} in ''|'#'*) continue ;; esac
+      [ ${#fields[@]} -eq 3 ] || shortcut_die "$hosts line $n: want '<label> <host> <user>', three words" 2
+      case ${fields[*]} in *[[:cntrl:]]*) shortcut_die "$hosts line $n: a control character" 2 ;; esac
+      case $labels in *" ${fields[0]} "*) shortcut_die "$hosts line $n: repeated label '${fields[0]}'" 2 ;; esac
+      labels="$labels${fields[0]} "
+      triples+=("${fields[@]}")
+    done < "$hosts"
+    [ ${#triples[@]} -gt 0 ] || shortcut_die "$hosts names no host" 2
+  fi
+
+  dir=$STATE_DIR/shortcut
+  plist=$dir/$name.plist
+  signed=$dir/$name.shortcut
+  mkdir -p "$dir" || shortcut_die "cannot make $dir"
+  shortcut_work=$(mktemp -d "$dir/new.XXXXXX") || shortcut_die "cannot write in $dir"
+  trap 'rm -rf "$shortcut_work"' EXIT     # global on purpose, for the trap
+  if [ "$kind" = attach ]; then
+    # shellcheck disable=SC2154 # cfg_ names are set by lib/config.sh
+    python3 -I "$lib/shortcut.py" --attach "$shortcut_work/plist" "$cfg_attach_command" "$cfg_attach_app" || shortcut_die "could not write $plist"
+  else
+    # shellcheck disable=SC2154 # cfg_ names are set by lib/config.sh
+    python3 -I "$lib/shortcut.py" "$shortcut_work/plist" --handoff-app "$cfg_handoff_app" "${triples[@]}" || shortcut_die "could not write $plist"
+  fi
+  mv -f "$shortcut_work/plist" "$plist" || shortcut_die "could not write $plist"
+  rm -f "$signed" || shortcut_die "cannot remove the old $signed"     # an old one must not pass for this one
+  icon=$dir/Pocket-icon.png     # for Add to Home Screen; written before signing, so it is there even where signing cannot be done
+  cat -- "$lib/../assets/shortcut-icon.png" > "$shortcut_work/icon" && mv -f "$shortcut_work/icon" "$icon" ||
+    shortcut_die "could not copy $lib/../assets/shortcut-icon.png to $icon: run ./install.sh again"
+  command -v shortcuts >/dev/null 2>&1 || shortcut_die "signing needs a Mac (there is no shortcuts command here). The unsigned file is $plist" 3
+  # `shortcuts sign` reads only a file whose name ends in .shortcut ("isn't in the correct format" for a .plist)
+  cat -- "$plist" > "$shortcut_work/$name.shortcut" &&
+    shortcuts sign --mode people-who-know-me --input "$shortcut_work/$name.shortcut" --output "$signed" < /dev/null && [ -f "$signed" ] ||
+    { rm -f "$signed"; shortcut_die "signing failed. The unsigned file is $plist"; }
+  echo "wrote $dir"
+  if [ "$kind" = attach ]; then
+    url=$(python3 -I -c 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).absolute().as_uri())' "$signed") || shortcut_die "could not make the import link"
+    echo "import on this Mac: $url"
+  fi
+  echo "AirDrop $signed to your iPhone or iPad, then follow docs/phone.md"
+  echo "For a Home Screen icon, AirDrop $icon too (docs/phone.md 'A Home Screen icon')"
+  # the folder alone, as a file URL a terminal opens in Finder; a relative state_dir is made absolute for it
+  url=$dir/
+  [[ $url == /* ]] || url=$PWD/$url
+  url=$(python3 -I -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1]))' "$url") || shortcut_die "could not make the folder's URL"
+  echo "open in Finder: file://$url"
+  [ -n "$reveal" ] || return 0
+  if [ "$(uname -s)" = Darwin ]; then
+    open -R "$signed" < /dev/null || shortcut_die "could not show $signed in Finder"
+  else
+    echo "pocket: shortcut make: --reveal works on macOS only"
+  fi
+}
+
+# ---- version ----
+verb_version() {
+  local v=$POCKET_VERSION f
+  if [ -z "$v" ]; then
+    f=$(dirname -- "${BASH_SOURCE[0]}")/../VERSION
+    { IFS= read -r v < "$f" || [ -n "$v" ]; } 2>/dev/null || { echo "pocket: cannot read $f" >&2; exit 1; }
+  fi
+  echo "pocket $v"
+}
+
+# ---- the dispatcher ----
+# Only the marker and a root-owned ssh daemon in the parent chain admit phone verbs.
+door_attested() {
+  local PATH=/usr/bin:/bin pid=$PPID parent owner comm row table='' key depth
+  # BEGIN CHECKOUT TEST SEAM
+  # install.sh removes this block entirely; even a .git beside an installed copy cannot enable it.
+  if [ -n "${POCKET_TEST_PROCESS_TABLE:-}" ] && [ -e "${BASH_SOURCE[0]%/*}/../.git" ]; then
+    table=$POCKET_TEST_PROCESS_TABLE
+    [ -f "$table" ] && [ -r "$table" ] || return 1
+    pid=self
+  fi
+  # END CHECKOUT TEST SEAM
+  for ((depth=0; depth<8; depth++)); do
+    if [ -n "$table" ]; then
+      row=
+      while read -r key parent owner comm; do
+        if [ "$key" = "$pid" ]; then row="$parent $owner $comm"; break; fi
+      done < "$table"
+    else
+      row=$(/bin/ps -p "$pid" -o ppid= -o uid= -o ucomm= 2>/dev/null) || return 1
+    fi
+    read -r parent owner comm <<< "$row"
+    [[ $parent =~ ^[0-9]+$ && $owner =~ ^[0-9]+$ ]] || return 1
+    case $owner:${comm##*/} in 0:sshd|0:sshd-session) return 0 ;; esac
+    [ "$parent" -gt 1 ] || return 1
+    pid=$parent
+  done
+  return 1
+}
+dispatch_mode() {
+  if [ $# -eq 1 ] && [ "$1" = --door ]; then
+    door_attested || refuse "door verbs come only through sshd"
+    mode=ssh; verbs=$SSH_VERBS
+  elif [ -n "${SSH_ORIGINAL_COMMAND+x}" ]; then
+    refuse_tap "this ssh key line needs updating: run pocket key add <device .pub> again on this computer"
+  fi
+}
+dispatch_mode "$@"
+if [ "$mode" = ssh ]; then
+  cmdline=${SSH_ORIGINAL_COMMAND-}
+  # Shortcuts' "Run Script Over SSH" can end the command with one LF or CR LF; drop that one, then refuse any other control character
+  case $cmdline in *$'\r\n') cmdline=${cmdline%$'\r\n'} ;; *$'\n') cmdline=${cmdline%$'\n'} ;; esac
+  case $cmdline in *[[:cntrl:]]*) refuse "control characters in the command" ;; esac
+  read -ra args <<< "$cmdline"                      # splits on spaces; no globbing (set -f), no expansion
+else
+  args=("$@")
+fi
+verb=${args[0]:-}
+[ -n "$verb" ] || refuse "no verb"
+[ "$mode" != local ] || [ "$verb" != --version ] || verb=version
+case " $verbs " in *" $verb "*) ;; *) refuse "unknown verb" ;; esac
+set -- "${args[@]:1}"
+# before the config, so a bad one never hides which version this is
+if [ "$verb" = version ]; then
+  [ $# -eq 0 ] || refuse "version takes no arguments"
+  verb_version
+  exit 0
+fi
+
+# ---- the config: every verb loads and checks it first (POCKET_LIB is a test hook) ----
+# A config that does not load ends every verb with exit 2, but `where`: a hook asks it on every prompt, so it answers
+# `unknown bad config` and exits 0, with the reason still on stderr.
+no_config() {
+  if [ "$verb" = where ]; then echo "unknown bad config"; exit 0; fi
+  exit 2
+}
+[ "$verb" != where ] || [ $# -eq 0 ] || refuse "where takes no arguments"
+lib=$HOME/.local/share/pocket/lib
+[ "$mode" = ssh ] || lib=${POCKET_LIB:-$lib}
+[ -r "$lib/config.sh" ] || { echo "pocket: $lib/config.sh is missing: run pocket's install.sh" >&2; no_config; }
+# shellcheck source=../lib/config.sh
+. "$lib/config.sh"
+pocket_config_load || no_config
+use_config
+case $verb in
+  on|off|ask|run|skip|withdraw|shortcut|copy|show|card|full|hash|text|result) check_state_dirs ;;
+esac
+
+case $verb in
+  on|off|state|where) [ $# -eq 0 ] || refuse "$verb takes no arguments"; "verb_$verb" ;;
+  show|card|full|hash|text|skip|copy) [ $# -eq 1 ] || refuse "$verb takes one id"; "verb_$verb" "$1" ;;
+  result)       [ $# -eq 1 ] || refuse "result takes one id"; verb_result "$1" ;;
+  run)          [ $# -eq 2 ] || refuse "run takes an id and a hash"; verb_run "$1" "$2" ;;
+  ask)          verb_ask "$@" ;;
+  push)         verb_push "$@" ;;
+  withdraw)     verb_withdraw "$@" ;;
+  key)          [ "${1:-}" = add ] || refuse "key takes: add <public-key-file | ->"; shift; verb_key_add "$@" ;;
+  shortcut)     case "$#:$*" in
+                  "1:make") verb_shortcut_make ;;
+                  "2:make --reveal") verb_shortcut_make --reveal ;;
+                  "2:make attach") verb_shortcut_make attach ;;
+                  "3:make attach --reveal") verb_shortcut_make attach --reveal ;;
+                  *) refuse "shortcut takes: make [attach] [--reveal]" ;;
+                esac ;;
+esac

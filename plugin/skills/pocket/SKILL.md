@@ -1,0 +1,117 @@
+---
+name: pocket
+description: Queue a terminal command for the user to approve from their phone with the pocket command, and read the result. Use when a ready command needs the user to run or approve it and they are likely on their phone (pocket where says phone), when they ask you to queue it or send it to their phone, or to check what happened to a queued command.
+---
+
+# pocket
+
+pocket queues a shell command on this computer. The user reads what it does and why on their phone (the command is under Full command) and taps Go or Skip. Nothing runs from the queue without that tap, when pocket is called in the forms below.
+
+## When to queue
+
+- A command is ready, it needs the user, and they are on their phone: `pocket where` prints a line starting `phone`.
+- Or the user asks you to queue it.
+- Do not queue work you may do yourself, or a command that is not ready to run now.
+
+## How
+
+Put the command on standard input in a quoted heredoc, so your shell expands nothing in it:
+
+```bash
+pocket ask --item <id> --who <who> --why "<one line>" <<'CMD'
+<the command>
+CMD
+```
+
+- `--item`: a short id for the work: lower case letters, digits and hyphens, 81 at most.
+- `--who`: your session's name: letters, digits and `:._-`, 64 at most.
+- `--why`: the action, in one line, 200 bytes at most (fewer characters if they are not plain ASCII). With no `--does` it is the notification's title, after any mark and label, cut there after 80 characters, so put the point first; with `--does` it goes under the title, in bold.
+- `--label` (optional): the answer label you gave this question, such as `321a`: 1 to 12 letters, digits or `-`.
+- `--does` (optional): one line of what the command does; same limits as `--why`. When given, it is the notification's title and the card's first line.
+- `--mark` (optional): `release` for a command that releases, deploys or pushes to a released `main`; `spend` for one that spends money.
+
+For example:
+
+```bash
+pocket ask --item release-tackroom --who mac:build-bot --label 321a \
+  --why "release tackroom 0.1.0" --does "Tags v0.1.0 (private)." --mark release <<'CMD'
+<the command>
+CMD
+```
+
+`--why`, `--does` and `--label` are refused, like the command, when they look like they hold a secret (a bare 40-character commit hash counts: shorten it).
+
+It prints an 8-character id. The command may be 2000 bytes at most.
+
+## Safe to run twice
+
+The user may also run the command by hand, so a second run must change nothing and fail on nothing.
+
+- Set a value; do not toggle or append.
+- Guard anything that creates, sends or moves: check first, then act.
+- Before you queue, read it as if it had already run once.
+
+## Taking one back
+
+When a command you queued must not run any more, end it; the old notification then runs nothing.
+
+- To replace it, add `--replaces <old id>` to `pocket ask`.
+- To only take it back: `pocket withdraw <id> --who <who> "<why>"`.
+
+Use the `--who` that queued it. Exit 1 means the old entry is no longer pending (or is not yours) and nothing changed or was queued: read `pocket result <old id>` before you do anything else.
+
+## What pocket refuses
+
+Exit 2 means nothing was queued: the command is on the never-queue list (for example `sudo`, a forced push, a recursive delete outside the scratch folders you set), it looks like it holds a secret, or an option is wrong. Do not reword it to get past the list. Give the user the command in your reply instead, and say why it was not queued.
+
+**For a never-queue-list refusal only, when the user is on the phone, also queue a handoff.**
+
+- **Command:** keep the command unchanged on standard input and add `--handoff` to the same `pocket ask`; do this only for a never-queue-list refusal, not a wrong option or a secret.
+- **Folder:** when the command expects a folder, pass `--cwd <absolute dir>` with that folder on the asker's computer, and tell the user to select that computer in the terminal app. Pocket stores the command inside the conditional below, after a safely quoted `builtin cd`; a failed `cd` skips the whole command. Without the option the text is unchanged.
+- **Shell syntax:** a command with a folder must be valid bash on its own; zsh-only syntax cannot carry a folder. Pocket checks the original command and its folder wrapper. Exit 64 means a syntax check or the comment rule below refused the command: nothing was queued, and stderr has one explanatory line. A handoff without a folder is unchanged.
+- **Comments with `--cwd`:** A word-start `#` is refused, even in quotes, because bash and interactive zsh read comments differently. Drop the comment or omit `--cwd`. A `#` inside a word, such as `a#b`, `$#`, `${#x}` or a URL fragment, is allowed.
+- **Copy:** Go never runs a handoff, and nothing on the computer does; the phone only copies the command and opens the terminal, and the user decides whether to run it.
+- **Secrets:** a command that looks like it holds a secret is refused as a handoff too; give that one in your reply only.
+
+```text
+if builtin cd '<dir>'; then
+<command>
+fi
+```
+
+## Sending a message without a command
+
+To tell the user something, with nothing to run:
+
+```bash
+pocket push "Build finished" "The tests passed on main." 0 https://example.org/run/12 "Open the run"
+```
+
+The arguments are `TITLE MESSAGE [PRIORITY] [URL] [URL_TITLE] [html]`; priority is `-1`, `0` or `1`. The push service sees the text: send a summary, nothing private, and make it stand without the link. Exit 1 means it was not sent (say so, with the line it printed). Exit 2 means pocket refused an argument, or a text that looks like a secret. With `push_backend=none` it exits 0, sends nothing and says so.
+
+## Links
+
+The notification, when one is set up, carries the link that opens the entry on the phone. Your reply still shows the command, so the user can read it or run it by hand. If `ask` warns that the notification was not sent, say so.
+
+## Reading results
+
+```bash
+pocket result <id>
+```
+
+It prints `What:`, `Why:` and `Do:` lines (`What:` ends with the outcome; a refusal adds a `refused:` line with its reason), a blank line, then `status <status>`:
+
+- `pending`: no tap yet.
+- `running`: it started and no end is recorded. Past its latest end the `Do:` line says it is not known whether the command finished: check its effects with the user before running it again.
+- `done`: it ran and exited 0. Read the output, then go on.
+- `failed`: it ran and exited otherwise. Read the output and fix the cause before you queue anything new. When the `Do:` line says it was stopped at the run limit, it is not finished: give the user the command to run from a terminal.
+- `expired`: 4 hours passed with no tap; nothing ran.
+- `skipped`: the user declined. Do not queue it again unasked.
+- `refused`: the stored text was on the never-queue list when the user tapped; nothing ran.
+- `withdrawn`: the session that queued it took it back; nothing ran.
+- `handed`: a handoff the user copied to their terminal (its `What:` line reads "handed off"); pocket did not run it.
+- `superseded`: a newer entry replaced it (the `superseded:` line names it); nothing ran.
+
+After a run the status line is followed by the exit code and the output.
+
+When it shows no run and the user has moved on, check the state the command would have changed before you ask again: they may have run it by hand.

@@ -1,0 +1,12 @@
+{
+  "name": "pocket",
+  "description": "The optional Claude Code plugin for pocket.",
+  "owner": { "name": "Jerry D. Boonstra" },
+  "plugins": [
+    {
+      "name": "pocket",
+      "source": "./plugin",
+      "description": "Queue a terminal command for the user to approve from their phone, with pocket."
+    }
+  ]
+}
