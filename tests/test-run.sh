@@ -484,7 +484,27 @@ for u in 'c2 80:U+0080' 'c2 85:U+0085 NEL' 'c2 9b:U+009B CSI' 'c2 9f:U+009F' 'd8
 done
 check "ask accepts café" "$(printf 'echo caf\303\251\n' | "$pocket" ask --item x --who test:asker --why z 2>&1 | grep -c -E '^[0-9a-f]{8}$')" 1
 check "ask accepts CJK, an em dash and an emoji" "$(printf 'echo \346\227\245\346\234\254 \342\200\224 \360\237\230\200\n' | "$pocket" ask --item x --who test:asker --why z 2>&1 | grep -c -E '^[0-9a-f]{8}$')" 1
-check "ask accepts U+2027, U+205F, U+206A and U+2030 (next to the refused ranges)" "$(printf 'echo \342\200\247 \342\201\237 \342\201\252 \342\200\260\n' | "$pocket" ask --item x --who test:asker --why z 2>&1 | grep -c -E '^[0-9a-f]{8}$')" 1
+check "ask accepts U+2027, U+205E, U+206A and U+2030 (next to the refused ranges)" "$(printf 'echo \342\200\247 \342\201\236 \342\201\252 \342\200\260\n' | "$pocket" ask --item x --who test:asker --why z 2>&1 | grep -c -E '^[0-9a-f]{8}$')" 1
+# 7b: spaces that draw as a blank but are no blank to the blank-line check: a line of one looks empty, so a run of them
+# with blank lines between could hide the line that runs. Refused at ask, in --why, and at run on a rewritten entry.
+rm -f "$T"/ran/*
+for u in 'c2 a0:U+00A0' 'e1 9a 80:U+1680' 'e2 80 80:U+2000' 'e2 80 81:U+2001' 'e2 80 82:U+2002' 'e2 80 83:U+2003' \
+         'e2 80 84:U+2004' 'e2 80 85:U+2005' 'e2 80 86:U+2006' 'e2 80 87:U+2007' 'e2 80 88:U+2008' 'e2 80 89:U+2009' \
+         'e2 80 8a:U+200A' 'e2 80 af:U+202F' 'e2 81 9f:U+205F' 'e3 80 80:U+3000' 'e2 a0 80:U+2800'; do
+  bytes=${u%%:*}; name=${u#*:}; sp=''
+  for b in $bytes; do sp=$sp$(printf "\\x$b"); done
+  printf 'echo a\n%s\ntouch %s/ran/blank-evil\n' "$sp" "$T" > "$T/uni"
+  "$pocket" ask --item x --who test:asker --why z < "$T/uni" >/dev/null 2>&1; rc=$?
+  check "ask refuses a line of $name" "$rc" 2
+  err=$(printf 'echo a' | "$pocket" ask --item x --who test:asker --why "a${sp}b" 2>&1); rc=$?
+  check "ask refuses a --why with $name" "$rc $(grep -c 'invisible or direction-changing' <<<"$err")" "2 1"
+  id=$(ask "touch $T/ran/blank-orig"); chmod 600 "$T/state/run/$id.cmd"
+  cat "$T/uni" > "$T/state/run/$id.cmd"; refp "$id"
+  tap "run $id $(shasum -a 256 < "$T/state/run/$id.cmd" | cut -d' ' -f1)" >/dev/null 2>&1; rc=$?
+  check "run refuses a rewritten entry with a line of $name" "$rc $(ranfiles)" "2 0"
+done
+check "ask accepts U+00A1, U+1681, U+2010, U+2030, U+205E, U+2801 and U+3001 (next to the blank spaces)" "$(printf 'echo \302\241 \341\232\201 \342\200\220 \342\200\260 \342\201\236 \342\240\201 \343\200\201\n' | "$pocket" ask --item x --who test:asker --why z 2>&1 | grep -c -E '^[0-9a-f]{8}$')" 1
+check "ask accepts ordinary spaces, tabs and up to 5 blank lines" "$(printf 'echo a\t b\n\n\n\n\n\necho c\n' | "$pocket" ask --item x --who test:asker --why z 2>&1 | grep -c -E '^[0-9a-f]{8}$')" 1
 rm -f "$T"/ran/*
 for u in 'e2 80 ae:bidi override' 'c2 9b:C1 control'; do
   bytes=${u%%:*}; name=${u#*:}
