@@ -582,7 +582,7 @@ git_config_key() {  # a key, or key=value; 0 when it is one of those
   return 1
 }
 
-deny_command() {  # words of one simple command (from its command word); prints the reason and returns 0 when refused
+deny_command() {  # words of one simple command (from its command word, folded); prints the reason and returns 0 when refused
   local cmd=${1##*/} a hit recursive=no ends=no npaths=0 outside=no
   shift
   hit=$(deny_global "$cmd${*:+ $*}") && { echo "global deny list: $hit"; return 0; }
@@ -675,6 +675,16 @@ expand_braces() {  # text; prints it with every word that holds a {a,b} group re
   done <<< "$1"
 }
 
+# A Mac's disk ignores case when bash looks a command up, so RM runs /bin/rm. It folds a few other letters to plain ones
+# too: long s (U+017F) to s, sharp s (U+00DF, U+1E9E) to ss, the Kelvin sign (U+212A) to k and the ligatures U+FB00-FB06
+# to ff, fi, fl, ffi, ffl and st, so a long-s diskutil runs diskutil. Command words are compared folded the same way.
+fold_case() {  # prints stdin with A-Z in lower case and those letters spelled out, matched on the UTF-8 bytes
+  LC_ALL=C sed -e 'y/ABCDEFGHIJKLMNOPQRSTUVWXYZ/abcdefghijklmnopqrstuvwxyz/' \
+    -e $'s/\xc5\xbf/s/g' -e $'s/\xc3\x9f/ss/g' -e $'s/\xe1\xba\x9e/ss/g' -e $'s/\xe2\x84\xaa/k/g' \
+    -e $'s/\xef\xac\x80/ff/g' -e $'s/\xef\xac\x81/fi/g' -e $'s/\xef\xac\x82/fl/g' -e $'s/\xef\xac\x83/ffi/g' \
+    -e $'s/\xef\xac\x84/ffl/g' -e $'s/\xef\xac[\x85\x86]/st/g'
+}
+
 deny_file_word() {  # a command word; 0 when a deny file entry's first word starts it
   local p first
   for p in ${cfg_deny[@]+"${cfg_deny[@]}"}; do
@@ -699,9 +709,9 @@ join_lines() {  # text; prints it with its continued lines joined
 }
 
 deny_problem() {  # reads the text on stdin; prints the reason and returns 0 when it is on the never-queue list
-  local t s bare whole c seg i j n reason='' reason2 home_re
+  local t s low bare whole c seg lseg i j n reason='' reason2 home_re
   local git_re='(^|[^A-Za-z0-9_.-])git([^A-Za-z0-9_.-]|$)' push_re='(^|[^A-Za-z0-9_.-])push([^A-Za-z0-9_.-]|$)'
-  local -a w
+  local -a w lw
   whole=$(cat; printf x); whole=${whole%x}
   t=$(join_lines "$whole")   # first, so every check below sees the lines bash would run
   t=$t$'\n'$whole
@@ -723,11 +733,13 @@ deny_problem() {  # reads the text on stdin; prints the reason and returns 0 whe
   s=${s//'$('/$'\n'}
   for c in '|' ';' '&' '(' ')' '{' '}' '`' '!'; do s=${s//"$c"/$'\n'}; done
   for c in '<' '>'; do s=${s//"$c"/ }; done
-  while IFS= read -r seg; do
+  low=$(printf '%sx' "$s" | fold_case); low=${low%x}   # the same lines and words, folded: lw[j] is w[j] as the disk reads it
+  while IFS= read -r seg && IFS= read -r lseg <&3; do
     read -ra w <<< "$seg"
+    read -ra lw <<< "$lseg"
     n=${#w[@]}
     for ((i = 0; i < n; i++)); do
-      case ${w[i]} in op|/*/op) echo "needs the Mac"; return 0 ;; sudo|/*/sudo) reason=sudo ;; esac
+      case ${lw[i]} in op|/*/op) echo "needs the Mac"; return 0 ;; sudo|/*/sudo) reason=sudo ;; esac
     done
     # Every word that could start a refused command is checked as one, not only the command word, so no wrapper
     # (timeout 5, nice -n 10, env -u X, xargs -n 1, find -exec, one not listed here) hides it. A word that only
@@ -737,18 +749,18 @@ deny_problem() {  # reads the text on stdin; prints the reason and returns 0 whe
         GIT_CONFIG_PARAMETERS=*) echo "$GIT_CONFIG_REASON"; return 0 ;;
         GIT_CONFIG_KEY_*=*) git_config_key "${w[j]#*=}" && { echo "$GIT_CONFIG_REASON"; return 0; } ;;
       esac
-      case ${w[j]} in   # by the whole word or a bin/ path: /etc/passwd is a file, not the command
+      case ${lw[j]} in   # by the whole word or a bin/ path: /etc/passwd is a file, not the command
         security|passwd|su|ssh-add|*/bin/security|*/bin/passwd|*/bin/su|*/bin/ssh-add)
-          [ "$reason" = sudo ] || { reason2=$(deny_prompt "${w[@]:j}") && { echo "$reason2"; return 0; }; } ;;
+          [ "$reason" = sudo ] || { reason2=$(deny_prompt "${lw[j]}" "${w[@]:j+1}") && { echo "$reason2"; return 0; }; } ;;
       esac
-      case ${w[j]##*/} in
+      case ${lw[j]##*/} in
         rm*|git|sudo|mkfs*|diskutil*|dd*|chmod*) ;;
-        *) deny_file_word "${w[j]##*/}" || continue ;;
+        *) deny_file_word "${lw[j]##*/}" || continue ;;
       esac
-      reason2=$(deny_command "${w[@]:j}") && { echo "$reason2"; return 0; }
+      reason2=$(deny_command "${lw[j]}" "${w[@]:j+1}") && { echo "$reason2"; return 0; }
     done
     [ "$reason" = sudo ] && { echo sudo; return 0; }
-  done <<< "$s"
+  done 3<<< "$low" <<< "$s"
   return 1
 }
 

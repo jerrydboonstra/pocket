@@ -136,7 +136,7 @@ pocket refuses some commands even if you would approve them, both when they are 
 - `op` (the 1Password CLI), which asks for approval at the computer;
 - `rm -rf /` or your home folder, `mkfs`, `diskutil` erase commands, `dd if=`, and `chmod -R 777 /`.
 
-Add your own in `~/.config/pocket/deny`, one entry a line. An entry with no wildcard must match a command exactly. A trailing `*` matches any command whose text starts with what comes before it, and `:*` is the same written as Claude Code writes it: `curl:*` and `curl*` both refuse `curl` and `curlie`, while `curl *` refuses `curl` with arguments only.
+Add your own in `~/.config/pocket/deny`, one entry a line. An entry with no wildcard must match a command exactly. A trailing `*` matches any command whose text starts with what comes before it, and `:*` is the same written as Claude Code writes it: `curl:*` and `curl*` both refuse `curl` and `curlie`, while `curl *` refuses `curl` with arguments only. Command names are compared in lower case, yours included, since a Mac's disk finds `/bin/rm` for `RM`.
 
 The list is a backstop. A script, a Makefile target or `bash -c "..."` gets past any text filter, so **read the whole command before you tap Go**. pocket also refuses text that looks like it holds a secret (in the command, `--why`, `--does` or `--label`; a bare 40-character commit hash counts, so shorten it), control characters, invisible or direction-changing characters, and long runs of blank lines. The secrets it looks for include Slack, 1Password, GitHub, GitLab and AWS tokens, and private key blocks.
 
