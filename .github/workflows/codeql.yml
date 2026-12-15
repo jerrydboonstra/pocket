@@ -22,6 +22,7 @@ jobs:
     permissions:
       contents: read
       security-events: write  # to upload the results
+      actions: read  # to read the workflow run, needed while the repo is private
     strategy:
       fail-fast: false
       matrix:

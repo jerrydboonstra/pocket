@@ -22,6 +22,7 @@ done
 . "$here/helpers/door.bash"
 door_setup "$T/home"
 fail=0
+second_asks=0   # refused cases asked a second time, in upper case
 check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got '$2', want '$3'"; fail=1; fi; }
 tap() { SSH_ORIGINAL_COMMAND=$1 SSH_CONNECTION="1.2.3.4 5 6.7.8.9 22" "$pocket" --door; }
 entries() { ls "$T/state/run" | grep -c '\.cmd$'; }
@@ -36,6 +37,14 @@ refused() {  # reason, text
   check "ask refuses [$2]: exit" "$rc" 2
   check "ask refuses [$2]: line" "$out" "refused: $1"
   check "ask refuses [$2]: no entry" "$(entries)" "$before"
+  # the same text again with its command words in upper case: command words are compared without case, nothing else is
+  local up; up=$(printf '%s' "$2" | perl -0pe 's/(?<![\w.\/~-])(?<!sudo )(git|rm|sudo|su|op|ssh-add|security|diskutil|terraform|xargs|timeout|env|find|nice|stdbuf|sh)(?![\w.\/-])/\U$1/g')
+  [ "$up" != "$2" ] || return 0
+  second_asks=$((second_asks + 1))
+  out=$(printf '%s' "$up" | "$pocket" ask --item deny-item --who test:asker --why testing 2>&1); rc=$?
+  check "ask refuses [$up]: exit" "$rc" 2
+  check "ask refuses [$up]: line" "$out" "refused: $1"
+  check "ask refuses [$up]: no entry" "$(entries)" "$before"
 }
 # queued at ask and never run: for a command the stub git can't stand in for (an absolute /usr/bin/git, a wrapper this host lacks)
 queued() {  # text
@@ -102,6 +111,44 @@ refused "force push" "git push --force-i origin main"
 refused "force push" "git push --mirr origin"
 refused "force push" "git push --f origin main"
 allowed "git push --del origin old-branch" "stub git push --del origin old-branch"
+# 2b2: git config set for one command can force a push or make any word a push: an alias, a remote's push refspec or
+# mirror mode, by -c, --config-env, git config or the environment. send-pack is push's plumbing.
+GCR="git alias or push config"
+refused "$GCR" "git -c alias.p='push --force' p origin main"
+refused "$GCR" "git -c Alias.P=status p"
+refused "$GCR" "git -c 'remote.origin.push=+refs/heads/main:refs/heads/main' push origin"
+refused "$GCR" "git -C /tmp/repo -c remote.origin.mirror=true push origin"
+refused "$GCR" "git --config-env=alias.p=PUSHCMD p origin main"
+refused "$GCR" "git --config-env alias.p=PUSHCMD p origin main"
+refused "$GCR" "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.p GIT_CONFIG_VALUE_0='push --force' git p origin main"
+refused "$GCR" "export GIT_CONFIG_KEY_0=REMOTE.origin.PUSH"
+refused "$GCR" "GIT_CONFIG_PARAMETERS=\"'user.name'='x'\" git push origin main"
+refused "$GCR" "git config alias.p 'push --force'"
+refused "$GCR" "cd /tmp/repo && git config --local remote.origin.mirror true"
+refused "force push" "git send-pack --force /tmp/remote main"
+refused "force push" "git send-pack /tmp/remote +main"
+refused "force push" "git send-pack --mirror /tmp/remote"
+refused "delete of main" "git send-pack /tmp/remote :main"
+allowed "git -c user.name=x push origin feature/x" "stub git -c user.name=x push origin feature/x"
+allowed "git -c push.default=current push origin feature/x" "stub git -c push.default=current push origin feature/x"
+allowed "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=x git push origin feature/x" "stub git push origin feature/x"
+refused "$GCR" "git config --get alias.p"
+refused "$GCR" "git config --global --add remote.origin.push x"
+# renaming a section to alias or remote.<name> turns its keys into alias.* or remote.*.push (both spellings)
+refused "$GCR" "git config --rename-section foo alias"
+refused "$GCR" "git config rename-section foo ALIAS"
+refused "$GCR" "git config --rename-section zz remote.origin"
+refused "$GCR" "git config --rename-sec foo alias"
+refused "$GCR" "git config --ren zz Alias"
+refused "$GCR" "git config --rename-s zz remote.origin"
+allowed "git config --rem foo bar" "stub git config --rem foo bar"
+allowed "git config --rename-section foo bar" "stub git config --rename-section foo bar"
+refused "$GCR" "git --config-env=remote.origin.mirror=V push origin"
+refused "$GCR" "GIT_CONFIG_KEY_0=remote.origin.mirror git status"
+allowed "git --config-env=user.name=X push origin feature/x" "stub git --config-env=user.name=X push origin feature/x"
+allowed "git config user.name x" "stub git config user.name x"
+allowed "git config --get remote.origin.url" "stub git config --get remote.origin.url"
+allowed "git send-pack /tmp/remote feature/x" "stub git send-pack /tmp/remote feature/x"
 allowed "git push --dry origin main" "stub git push --dry origin main"
 # 2c: --prune with a refspec whose destination can cover main or master (a remote main with no local main is deleted)
 refused "delete of main" "git push --prune origin 'refs/heads/*:refs/heads/*'"
@@ -162,12 +209,27 @@ refused "force push" $'git push origin x \\\n--force'
 refused "sudo" $'su\\\ndo ls'
 # shellcheck disable=SC2088 # the tilde is the text under test, not a path to expand
 refused "~/.claude" $'ls \x7e/.cla\\\nude'
-allowed $'git push --prune origin \\\nfeature/x' "stub git push --prune origin feature/x"
+allowed $'git push \\\norigin topic' "stub git push origin topic"
+# the first line is also read alone, where this prune push names no branch: a false refusal, kept as a cost
+refused "delete of main" $'git push --prune origin \\\nfeature/x'
 # bash does not continue a comment, so the next line's command is still checked on its own
 refused "sudo" $'echo hi # x\\\nsudo ls'
 refused "delete of main" $'echo hi # x\\\ngit push --delete origin main'
-# two backslashes are one literal backslash, so the line does not continue and this prune push names no branch
+# nor the end line of a quoted heredoc: a delimiter may end in a backslash, and the line after it is a command
+refused "sudo" $'cat <<\'E\\\' >/dev/null\nE\\\nsudo ls'
+refused "recursive rm outside scratch" $'cat <<\'E\\\' >/dev/null\nE\\\nrm -r '"$T/ran"
+refused "sudo" $'cat <<\'E\\\'\nx\nE\\\nsudo -n true'
+# the command after such a line may be split itself: it is also read from its own first line on
+refused "recursive rm outside scratch" $'cat <<\'E\\\' >/dev/null\nE\\\nrm \\\n-r '"$T/ran"
+refused "delete of main" $'cat <<\'E\\\' >/dev/null\nE\\\ngit push \\\n--delete origin main'
+refused "force push" $'echo hi # x\\\ngit push \\\n--force origin x'
+# from the third line on too, and when the text ends in a backslash
+refused "force push" $'echo hi # a\\\n# b\\\ngit push \\\n--force origin x'
+refused "force push" $'echo hi # x\\\ngit push \\\n--force origin x \\'
+# two backslashes are one literal backslash, so the line does not continue: this prune push names no branch, and the
+# --force on the next line is no part of the push
 refused "delete of main" $'git push --prune origin \\\\\nfeature/x'
+allowed $'git push origin feature/x \\\\\n--force' "stub git push origin feature/x"
 # 2e: the remote is not a branch
 allowed "git push --delete main old-branch" "stub git push --delete main old-branch"
 allowed "git push main feature/x" "stub git push main feature/x"
@@ -183,6 +245,11 @@ allowed "make deploy" "stub make deploy"
 refused "recursive rm outside scratch" "rm -r $T/ran"
 refused "recursive rm outside scratch" "rm -Rf $T/ran"
 refused "recursive rm outside scratch" "rm --recursive $T/ran"
+# GNU rm takes any unambiguous prefix of --recursive, down to --r
+refused "recursive rm outside scratch" "rm --r $T/ran"
+refused "recursive rm outside scratch" "rm --recur $T/ran"
+refused "recursive rm outside scratch" "rm -f --recursiv $T/ran"
+queued "rm --rx $T/ran/none"
 refused "recursive rm outside scratch" "rm -fr $S $T/ran"
 refused "recursive rm outside scratch" "rm $T/ran -r"
 refused "recursive rm outside scratch" "rm -rf $S/../../etc"
@@ -192,6 +259,14 @@ refused "recursive rm outside scratch" "find $T -name x | xargs rm -rf"
 refused "recursive rm outside scratch" "find $T -exec rm -rf {} +"
 refused "recursive rm outside scratch" "if true; then rm -rf $T/ran; fi"
 allowed "rm -rf $S/a $S/b" ""
+# a glob in a scratch path counts as outside: bash before 5.2 expands .? to .., which climbs out of the prefix
+refused "recursive rm outside scratch" "rm -rf $S/.?/outside"
+refused "recursive rm outside scratch" "rm -rf $S/.?/.?/.?/x"
+refused "recursive rm outside scratch" "rm -rf $S/*/../x"
+refused "recursive rm outside scratch" "rm -rf $S/.*"
+refused "recursive rm outside scratch" "rm -rf $S/[.][.]/x"
+refused "recursive rm outside scratch" "rm -rf $S/sub/*"
+allowed "rm -rf $S/sub" ""
 allowed "rm -rf /tmp/claude-501/denylist-test-missing" ""
 allowed "rm -f $T/ran/a" ""
 # 4: sudo
@@ -206,7 +281,36 @@ refused "~/.claude" "ls \${HOME}/.claude"
 refused "~/.claude" "ls $HOME/.claude/x"
 refused "~/.claude" "ls '~/.claude'"
 refused "~/.claude" "ls ~/\".claude\""
+# a run starts in the home folder, so a relative .claude is ~/.claude too, as is ~+/ or ~<user>/
+claude_reason=\~/.claude   # a variable, with the ~ escaped: ShellCheck flags a quoted ~ as one that does not expand
+refused "$claude_reason" ".claude/hook.sh"
+refused "$claude_reason" "./.claude/hook.sh arg"
+refused "$claude_reason" "cat .claude/settings.json"
+refused "$claude_reason" "printf x > .claude/settings.json"
+refused "$claude_reason" "cd .claude && ls"
+refused "$claude_reason" "ls ./.claude/x"
+refused "$claude_reason" "ls x/../.claude"
+refused "$claude_reason" "ls \".claude\""
+refused "$claude_reason" "ls ~+/.claude"
+refused "$claude_reason" "ls ~someone/.claude"
+refused "$claude_reason" "ls --dir=.claude"
+refused "$claude_reason" "ls ~//.claude"
+refused "$claude_reason" "ls \${HOME}//.claude"
+refused "$claude_reason" "ls $HOME//.claude"
+refused "$claude_reason" "ls ../.claude"
+refused "$claude_reason" "ls x/..//.claude"
+refused "$claude_reason" "ls ~/x/..//.claude"
+refused "$claude_reason" "ls ../../.claude/x"
+refused "$claude_reason" "echo hi;.claude/x"
+refused "$claude_reason" "echo x>.claude/y"
+refused "$claude_reason" "ls (.claude)"
+refused "$claude_reason" "ls \$HOME//.claude/x"
+refused "$claude_reason" "ls ~someone//.claude"
+refused "$claude_reason" "ls .//.claude"
 allowed "echo ~/.claude-backup" ""
+allowed "echo my.claude.txt x.claude docs/claude.md" "my.claude.txt x.claude docs/claude.md"
+allowed "echo docs/.claude" "docs/.claude"
+allowed "echo foo/.claudex a/.claude.bak" "foo/.claudex a/.claude.bak"
 # 6: op needs the Mac
 refused "needs the Mac" "op read x"
 refused "needs the Mac" "echo \$(op read x)"
@@ -284,6 +388,26 @@ allowed "echo mkfz diskutil list" "mkfz diskutil list"
 allowed "dd of=/dev/null count=0 if=/dev/zero 2>/dev/null; echo dd-done" "dd-done"
 mkdir -p "$T/perm"
 allowed "chmod -R 755 $T/perm" ""
+# 7b: a Mac's disk finds a command whatever its case (RM runs /bin/rm), and folds long s, sharp s, the Kelvin sign
+# and the fi-style ligatures to plain letters, so command words are compared folded. A word that only holds the
+# letters is not one.
+refused "recursive rm outside scratch" "RM -rf $T/ran"
+refused "recursive rm outside scratch" "Rm -Rf $T/ran"
+refused "recursive rm outside scratch" "/BIN/RM -rf $T/ran"
+refused "recursive rm outside scratch" "timeout 5 rM -r ~/x"
+refused "sudo" "SUDO ls"
+refused "sudo" "/usr/bin/Sudo -n true"
+refused "sudo" $'\xc5\xbfudo ls'
+refused "needs the Mac" "Op read x"
+refused "needs the Mac" "/usr/local/bin/OP read x"
+refused "$PROMPT_REASON" "PASSWD"
+refused "$PROMPT_REASON" $'pa\xc3\x9fwd'
+refused "force push" "GIT push --force origin feature/x"
+refused "global deny list: mkfs:*" "MKFS.ext4 /dev/sdz"
+refused "global deny list: diskutil erase*" $'di\xc5\xbfkutil eraseDisk APFS x disk9'
+refused "global deny list: diskutil zeroDisk*" "DiskUtil zeroDisk disk9"
+allowed "echo RMDIR Format OPEN Sudoku" "RMDIR Format OPEN Sudoku"
+allowed "rmdir $T/ran/none 2>/dev/null; echo rmdir-done" "rmdir-done"
 # wrappers, with and without option values, and ones no list names: every word that could start a refused
 # command is checked as one 
 refused "recursive rm outside scratch" "timeout 5 rm -rf ~/x"
@@ -341,19 +465,23 @@ recheck "sudo" "sudo true; touch $T/ran/r4"
 recheck "~/.claude" "ls ~/.claude; touch $T/ran/r5"
 recheck "needs the Mac" "op read x; touch $T/ran/r6"
 recheck "global deny list: mkfs:*" "mkfs /dev/sdz; touch $T/ran/r7"
+recheck "recursive rm outside scratch" "RM -Rf $T/ran; touch $T/ran/r9"
 # Keep a broken run-time guard away from the real ssh-agent too.
 recheck "$PROMPT_REASON" "export PATH=$T/stub:\$PATH; ssh-add -dx ~/.ssh/id_ed25519"
 recheck "$PROMPT_REASON" "export PATH=$T/stub:\$PATH; ssh-add -l -X"
 check "no edited entry ran" "$(ranfiles)" 0
 
 # a deny file adds entries, in the built-in list's syntax; each one's first word is checked like a built-in's
-printf '# mine\ncurl:*\nkubectl delete*\n' > "$T/deny"; chmod 600 "$T/deny"
+printf '# mine\ncurl:*\nkubectl delete*\nTerraform destroy*\n' > "$T/deny"; chmod 600 "$T/deny"
 allowed "curl https://example.com/x" "stub curl https://example.com/x"
 export POCKET_DENY=$T/deny
 refused "global deny list: curl:*" "curl https://example.com/x"
 refused "global deny list: curl:*" "cd /tmp && timeout 5 /usr/bin/curl -s x"
 refused "global deny list: kubectl delete*" "kubectl delete pod x"
 queued "kubectl get pods"
+refused "global deny list: curl:*" "CURL https://example.com/x"         # compared in lower case, like the built-in entries
+refused "global deny list: terraform destroy*" "terraform destroy x"   # an entry's first word is kept in lower case
+refused "global deny list: terraform destroy*" "TERRAFORM destroy x"
 refused "global deny list: mkfs:*" "mkfs /dev/sdz"       # the built-in entries stay
 recheck "global deny list: curl:*" "curl x; touch $T/ran/r8"
 check "no entry the deny file names ran" "$(ranfiles)" 0
@@ -375,4 +503,5 @@ else
   check "the script's deny list is the settings file's Bash entries" "$have" "$want"
 fi
 
+check "refused cases were asked again in upper case" "$([ "$second_asks" -gt 0 ] && echo yes || echo no)" yes
 [ "$fail" = 0 ] && echo "all denylist tests passed" || { echo "denylist tests FAILED"; exit 1; }

@@ -131,6 +131,18 @@ chmod u+w "$T/state/run/$b.cmd"; printf 'echo b\n\n\n\n\n\n\n\necho c' > "$T/sta
 check "copy refuses an edited entry with more than 5 blank lines in a row (exit 2)" "$(tap "copy $b" >/dev/null 2>&1; echo $?)" 2
 check "it is still pending too" "$(st "$b")" pending
 check "nothing ran" "$(ranfiles)" 0
+# copy's refusals are read on the phone: one sentence, no verb list under it
+said() { { tap "$1" >/dev/null; } 2>&1; }
+check "copy on an ask reads as one sentence" "$(said "copy $a")" "pocket: copy takes a handoff; Go runs an ask"
+e2=$(handoff "echo edited")
+chmod u+w "$T/state/run/$e2.cmd"; printf 'echo a\033[2Kb' > "$T/state/run/$e2.cmd"; refp "$e2"
+check "copy's control-character refusal is one line, no verb list" "$(said "copy $e2" | wc -l | tr -d ' '):$(said "copy $e2" | grep -c '^verbs:')" 1:0
+check "copy's blank-run refusal is one line, no verb list" "$(said "copy $b" | wc -l | tr -d ' '):$(said "copy $b" | grep -c '^verbs:')" 1:0
+check "copy's two text refusals are those sentences" "$(said "copy $e2"; said "copy $b")" "pocket: the command text has a control character other than newline and tab"$'\n'"pocket: the command text has more than 5 blank lines in a row"
+k=$(handoff "echo secret")
+chmod u+w "$T/state/run/$k.cmd"; printf 'echo ghp_%s' "$(printf 'a%.0s' $(seq 36))" > "$T/state/run/$k.cmd"; refp "$k"
+check "copy's secret refusal reads as one sentence" "$(said "copy $k")" "pocket: the command text looks like it holds a secret"
+check "and copies nothing" "$(tap "copy $k" 2>/dev/null | wc -c | tr -d ' ')" 0
 
 # 9: --cwd stores the quoted prefix before the command, so Full and Copy agree. Pasting it from a different folder
 # reaches the requested folder; shell syntax in a folder name is literal, and a failed cd never runs the command.
@@ -153,6 +165,7 @@ from test:asker on run-item
 $stored"
     copied=$(tap "copy $c")
     check "cwd '$folder': Copy matches stored command" "$copied" "$stored"
+    check "cwd '$folder': Copy ends at the closing fi, with no newline" "$(tap "copy $c" | tail -c 3 | od -An -c | tr -d ' ')" '\nfi'
     check "cwd '$folder': nothing executed while queuing or copying" "$([ -e "$T/pasted" ] && echo ran || echo no)" no
     (cd "$T" && bash -c "$copied")
     check "cwd '$folder': pasted command reaches the folder" "$(cat "$T/pasted")" "$(cd "$folder" && pwd -P)"
@@ -342,10 +355,20 @@ else
   echo 'skip interactive zsh comment escape: zsh is not installed'
 fi
 
+# A last line holding only spaces or tabs leaves a newline behind the command, which a paste would run.
+blanktail=$(handoff "touch '$T/ran/blanktail'"$'\n \t\n  ')
+tap "copy $blanktail" > "$T/blank-copy"
+printf '%s' "touch '$T/ran/blanktail'" > "$T/want-blank"
+check 'a copy drops trailing blank lines, spaces and tabs with them' "$(cmp -s "$T/blank-copy" "$T/want-blank" && echo same)" same
+spaced=$(handoff 'echo kept   ')
+check 'a copy keeps the spaces at the end of its last command line' "$(tap "copy $spaced"; printf x)" 'echo kept   x'
+
 # A copied handoff has no expiry, and re-copy never replaces the first copy's timestamp or lock.
 recopy=$(handoff "touch '$T/ran/recopy'"$'\n\n')
 tap "copy $recopy" > "$T/first-copy"
-check 'the first copy preserves trailing newline bytes' "$(cmp -s "$T/first-copy" "$T/state/run/$recopy.cmd" && echo same)" same
+printf '%s' "touch '$T/ran/recopy'" > "$T/want-copy"   # the stored text without its trailing newlines: a paste never runs itself
+check 'the first copy is the text without its trailing newlines' "$(cmp -s "$T/first-copy" "$T/want-copy" && echo same)" same
+check 'the stored text keeps them' "$(tail -c 2 "$T/state/run/$recopy.cmd" | od -An -c | tr -d ' ')" '\n\n'
 touch -t 200001010101 "$T/state/run/$recopy.status"
 chmod u+w "$T/state/run/$recopy.meta"
 sed -i.bak "s/^created .*/created $(( $(date +%s) - 14460 ))/" "$T/state/run/$recopy.meta"
@@ -353,7 +376,7 @@ recopy_mtime=$(stat -c %Y "$T/state/run/$recopy.status" 2>/dev/null || stat -f %
 recopy_at=$(date -r "$T/state/run/$recopy.status" +%H:%M)
 tap "copy $recopy" > "$T/recopy.out" 2> "$T/recopy.err"; rc=$?
 check 'a copied handoff older than four hours copies again' "$rc" 0
-check 're-copy preserves trailing newline bytes' "$(cmp -s "$T/recopy.out" "$T/state/run/$recopy.cmd" && echo same)" same
+check 're-copy is the same text, without trailing newlines' "$(cmp -s "$T/recopy.out" "$T/want-copy" && echo same)" same
 check 're-copy says when it was first copied' "$(cat "$T/recopy.err")" "Copied before at $recopy_at"
 check 're-copy preserves the first copy mtime' "$(stat -c %Y "$T/state/run/$recopy.status" 2>/dev/null || stat -f %m "$T/state/run/$recopy.status")" "$recopy_mtime"
 check 're-copy leaves its original lock in place' "$([ -e "$T/state/run/$recopy.lock" ] && echo yes)" yes
@@ -382,7 +405,7 @@ check 'Copy after withdraw keeps the withdrawn explanation' "$(cat "$T/withdraw-
 recopy=$(handoff 'echo checked')
 tap "copy $recopy" >/dev/null
 chmod u+w "$T/state/run/$recopy.cmd"
-for recopy_bad in $'echo a\033[2Kb' $'echo a\xe2\x80\x8bb' $'echo a\n\n\n\n\n\n\n\necho b' "echo ghp_$(printf 'a%.0s' $(seq 36))"; do
+for recopy_bad in $'echo a\033[2Kb' $'echo a\xe2\x80\x8bb' $'echo a\n\n\n\n\n\n\n\necho b' $'echo a\n\xc2\xa0\necho b' $'echo a\n\xe2\xa0\x80\necho b' "echo ghp_$(printf 'a%.0s' $(seq 36))"; do
   printf '%s' "$recopy_bad" > "$T/state/run/$recopy.cmd"
   refp "$recopy"   # keep this loop testing text validation independently of the stored fingerprint
   tap "copy $recopy" > "$T/bad-copy.out" 2> "$T/bad-copy.err"; rc=$?

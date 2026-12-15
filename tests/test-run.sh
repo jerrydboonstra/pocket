@@ -110,6 +110,10 @@ id=$(ask $'printf \'y%.0s \' {1..300}\n'); h=$(hashof "$id"); tap "run $id $h" >
 check "a long output line is cut in the full view" "$(tap "full $id" | sed -n '/^--- output$/{n;p;}' | awk '{ print (length($0) <= 170) }')" 1
 id=$(ask $'printf \'a\\033[31mb\\r\\n\'\n'); h=$(hashof "$id"); tap "run $id $h" >/dev/null
 check "the full view drops control bytes from the output" "$(tap "full $id" | sed -n '/^--- output$/{n;p;}')" "a[31mb"
+check "result drops them the same way" "$("$pocket" result "$id" | sed -n '/^--- output$/{n;p;}')" "a[31mb"
+check "result keeps no control byte but newline" "$("$pocket" result "$id" | LC_ALL=C tr -d '\n' | LC_ALL=C grep -c '[[:cntrl:]]')" 0
+id=$(ask $'printf \'x\\ty\\033]0;title\\007\\n\'\n'); h=$(hashof "$id")
+check "Go's result keeps tabs, drops other control bytes" "$(tap "run $id $h" | sed -n '/^--- output$/{n;p;}')" "$(printf 'x\ty]0;title')"
 chmod u+w "$T/state/run/$id.cmd"; echo "why-it-was-refused" > "$T/state/run/$id.reason"; echo refused > "$T/state/run/$id.status"
 check "a refused entry's full view gives the reason" "$(tap "full $id" | grep -c -x 'refused: why-it-was-refused')" 1
 
@@ -332,9 +336,63 @@ own=$(ask $'exit 124\n'); ownh=$(hashof "$own")
 out=$(tap "run $own $ownh")
 check "a command that exits 124 by itself is not called stopped" "$(grep -c 'run limit' <<<"$out")" 0
 check "and a run under the limit reads as before" "$(grep -c -x -E 'What: .*: ran \(exit 124\)' <<<"$out")" 1
+# a command the limit reached is stopped even when it traps TERM and exits 0
+tt=$(ask $'trap "exit 0" TERM\nsleep 30 & wait\n'); tth=$(hashof "$tt")
+out=$(POCKET_RUN_LIMIT=1 tap "run $tt $tth")
+check "a command that traps TERM and exits 0 at the limit: status failed, exit 124" "$(grep -E -x 'status failed|exit 124' <<<"$out" | tr '\n' ' ')" "status failed exit 124 "
+check "and it reads as stopped" "$(grep -c -x -F 'Do: stopped at the run limit (1 s), not finished: run it from a terminal' <<<"$out")" 1
+# a command that ignores TERM is ended by the KILL after kill_grace, with its whole process group
+it=$(ask $'trap "" TERM\nsleep 30\n'); ith=$(hashof "$it")
+start=$SECONDS
+out=$(POCKET_RUN_LIMIT=1 tap "run $it $ith")
+check "a command that ignores TERM is killed after the grace" "$(( SECONDS - start < 6 ))" 1
+check "and reads as stopped: status failed, exit 124" "$(grep -E -x 'status failed|exit 124' <<<"$out" | tr '\n' ' ')" "status failed exit 124 "
+check "and nothing is left in its process group" "$(pgrep -g "$(cat "$T/state/run/$it.pgid")" 2>/dev/null | wc -l | tr -d ' ')" 0
+# a command that ends on its own before the limit keeps its exit code, even when pocket only sees it end after the
+# limit: pocket is held (SIGSTOP) from just after the command starts until well after the limit, so the watchdog
+# wakes first. The margins are seconds (held from 1 s, ends at 2 s, limit 4 s, held until 6 s), not a timing race.
+he=$(ask $'sleep 2\necho ended-by-itself\nexit 3\n'); heh=$(hashof "$he")
+POCKET_RUN_LIMIT=4 SSH_ORIGINAL_COMMAND="run $he $heh" SSH_CONNECTION="1.2.3.4 5 6.7.8.9 22" "$pocket" --door > "$T/held.out" 2>&1 &
+held=$!
+for _ in $(seq 100); do [ -s "$T/state/run/$he.pgid" ] && break; sleep 0.05; done
+sleep 1   # the watchdog starts just after the pgid is written
+kill -STOP "$held"; sleep 5; kill -CONT "$held"; wait "$held"
+out=$(cat "$T/held.out")
+check "a command that ended before the limit, seen after it: status failed, its own exit 3" "$(grep -E -x 'status failed|exit 3' <<<"$out" | tr '\n' ' ')" "status failed exit 3 "
+check "and it is not called stopped" "$(grep -c 'run limit' <<<"$out")" 0
+check "and its output is kept whole" "$(grep -c -x 'ended-by-itself' <<<"$out")" 1
+# the command leads its own process group, so $$ names the group and a signal it sends that group reaches nothing of
+# pocket's; the output holds only what the command printed, however it ends
+ld=$(ask $'[ "$(ps -o pgid= -p $$ | tr -d " ")" = "$$" ] && echo leader\n'); ldh=$(hashof "$ld")
+tap "run $ld $ldh" >/dev/null
+check "the command leads its process group" "$(cat "$T/state/run/$ld.out")" leader
+gs=$(ask $'trap "" HUP\nkill -HUP 0\nsleep 1\necho finished\n'); gsh=$(hashof "$gs")
+out=$(tap "run $gs $gsh")
+check "a command that signals its own group and carries on: it finishes" "$(grep -c -x finished <<<"$out")" 1
+check "and keeps its own status and exit code" "$(grep -E -x 'status done|exit 0' <<<"$out" | tr '\n' ' ')" "status done exit 0 "
+for sig in KILL TERM; do
+  sg=$(ask $'echo to-out\necho to-err >&2\nkill -'"$sig"$' $$\n'); sgh=$(hashof "$sg")
+  tap "run $sg $sgh" >/dev/null
+  check "a command ended by $sig: the output holds only what it printed" "$(tr '\n' ' ' < "$T/state/run/$sg.out")" "to-out to-err "
+done
+sl=$(ask $'echo to-out\nsleep 30\n'); slh=$(hashof "$sl")
+POCKET_RUN_LIMIT=3 tap "run $sl $slh" >/dev/null
+check "a stopped run: the output holds what it printed and the stop note" "$(grep . "$T/state/run/$sl.out" | tr '\n' ' ')" "to-out [stopped after 3 seconds] "
 bg=$(ask $'sleep 60 &\necho launched\n'); bgh=$(hashof "$bg")
 tap "run $bg $bgh" >/dev/null
 check "a background child is cleaned up at exit" "$(pgrep -g "$(cat "$T/state/run/$bg.pgid")" 2>/dev/null | wc -l | tr -d ' ')" 0
+# a run gets the caller's umask and LC_ALL back, and none of the door's ssh session variables, so pocket works inside it
+envtext=$'umask\necho "LC_ALL=${LC_ALL-unset}"\nenv | grep -c -E \'^SSH_(ORIGINAL_COMMAND|CONNECTION|CLIENT|TTY)=\'\n'"\"$pocket\" state"$'\n'
+en=$(ask "$envtext"); enh=$(hashof "$en")
+out=$(umask 027; unset LC_ALL; SSH_CLIENT="1.2.3.4 5 22" SSH_TTY=/dev/ttys009 tap "run $en $enh")
+check "a run has the caller's umask, not pocket's" "$(sed -n '/^--- output$/{n;p;}' <<<"$out")" 0027
+check "a run has no LC_ALL when the caller had none" "$(grep -c -x 'LC_ALL=unset' <<<"$out")" 1
+check "a run has no ssh session variables" "$(sed -n '/^--- output$/{n;n;n;p;}' <<<"$out")" 0
+check "pocket works inside a tapped run" "$(sed -n '/^--- output$/{n;n;n;n;p;}' <<<"$out" | grep -c -E '^(none|on|off)')" 1
+en2=$(ask "$envtext"); en2h=$(hashof "$en2")
+out=$(umask 022; LC_ALL=POSIX tap "run $en2 $en2h")
+check "a run has the caller's umask (022)" "$(sed -n '/^--- output$/{n;p;}' <<<"$out")" 0022
+check "a run has the caller's LC_ALL" "$(grep -c -x 'LC_ALL=POSIX' <<<"$out")" 1
 # the run starts in $HOME with a Homebrew PATH
 pe=$(ask $'pwd; echo $PATH\n'); peh=$(hashof "$pe")
 check "runs from HOME" "$(tap "run $pe $peh" | sed -n 8p)" "$HOME"
@@ -438,12 +496,26 @@ check "the carriage-return text did not run" "$([ -e "$T/ran/cr-evil" ] && echo 
 # blank lines cannot push a line off the screen
 check "ask accepts 5 blank lines in a row" "$(printf 'echo a\n\n\n\n\n\necho b\n' | "$pocket" ask --item x --who test:asker --why z 2>&1 | grep -c -E '^[0-9a-f]{8}$')" 1
 check "ask refuses 6 blank lines in a row" "$(printf 'echo a\n\n\n\n\n\n\necho b\n' | "$pocket" ask --item x --who test:asker --why z >/dev/null 2>&1; echo $?)" 2
+# the two allowed selectors draw as nothing on a line of their own, so such a line counts as blank
+for sel in $'\xef\xb8\x8f' $'\xef\xb8\x8e'; do
+  check "ask refuses 7 lines that hold only a selector" "$(printf 'echo a\n%s\n%s\n%s\n \n%s\n%s\n%s\necho b\n' "$sel" "$sel" "$sel" "$sel" "$sel$sel" "$sel" | "$pocket" ask --item x --who test:asker --why z >/dev/null 2>&1; echo $?)" 2
+done
+check "ask accepts emoji lines between 5 blank lines" "$(printf 'echo \342\232\240\357\270\217\n\n\n\n\n\necho \342\232\240\357\270\217\n' | "$pocket" ask --item x --who test:asker --why z 2>&1 | grep -c -E '^[0-9a-f]{8}$')" 1
 bl=$(ask "touch $T/ran/bl"); chmod 600 "$T/state/run/$bl.cmd"
 { echo "echo a"; for i in 1 2 3 4 5 6 7; do echo; done; echo "touch $T/ran/bl-evil"; } > "$T/state/run/$bl.cmd"
 refp "$bl"
 blh=$(shasum -a 256 < "$T/state/run/$bl.cmd" | cut -d' ' -f1)
 check "run refuses a rewritten entry with 7 blank lines" "$(tap "run $bl $blh" >/dev/null 2>&1; echo $?)" 2
 check "the blank-run text did not run" "$([ -e "$T/ran/bl-evil" ] && echo ran || echo clean)" clean
+# run's refusals are read on the phone: one sentence, no verb list under it
+check "a blank-run refusal is one line for the phone" "$(said "run $bl $blh" | wc -l | tr -d ' '):$(said "run $bl $blh" | grep -c '^verbs:')" 1:0
+check "and it is the blank-run sentence" "$(said "run $bl $blh")" "pocket: the command text has more than 5 blank lines in a row"
+check "a control-character refusal reads as one sentence" "$(said "run $cr $crh2")" "pocket: the command text has a control character other than newline and tab"
+wh=$(ask "touch $T/ran/wh"); check "a wrong hash reads as one sentence" "$(said "run $wh $(printf '0%.0s' {1..64})")" "pocket: the hash does not match the text on file"
+chmod u+w "$T/state/run/$wh.meta"; sed 's/^created .*/created soon/' "$T/state/run/$wh.meta" > "$T/meta.nc"; cat "$T/meta.nc" > "$T/state/run/$wh.meta"
+check "an entry with no creation time reads as one sentence" "$(said "run $wh $(hashof "$wh")")" "pocket: the entry has no creation time"
+check "and its exit is still 2" "$(tap "run $wh $(hashof "$wh")" >/dev/null 2>&1; echo $?)" 2
+check "neither ran" "$([ -e "$T/ran/wh" ] && echo ran || echo clean)" clean
 # 7: invisible and direction-changing Unicode is refused at ask and at run; ordinary non-ASCII is not
 for u in 'c2 80:U+0080' 'c2 85:U+0085 NEL' 'c2 9b:U+009B CSI' 'c2 9f:U+009F' 'd8 9c:U+061C' 'e2 80 8b:U+200B' 'e2 80 8e:U+200E' 'e2 80 8f:U+200F' 'e2 80 a8:U+2028' 'e2 80 a9:U+2029' 'e2 80 aa:U+202A' 'e2 80 ae:U+202E override' 'e2 81 a0:U+2060' 'e2 81 a6:U+2066' 'e2 81 a9:U+2069' 'ef bb bf:U+FEFF'; do
   bytes=${u%%:*}; name=${u#*:}
@@ -453,7 +525,62 @@ for u in 'c2 80:U+0080' 'c2 85:U+0085 NEL' 'c2 9b:U+009B CSI' 'c2 9f:U+009F' 'd8
 done
 check "ask accepts café" "$(printf 'echo caf\303\251\n' | "$pocket" ask --item x --who test:asker --why z 2>&1 | grep -c -E '^[0-9a-f]{8}$')" 1
 check "ask accepts CJK, an em dash and an emoji" "$(printf 'echo \346\227\245\346\234\254 \342\200\224 \360\237\230\200\n' | "$pocket" ask --item x --who test:asker --why z 2>&1 | grep -c -E '^[0-9a-f]{8}$')" 1
-check "ask accepts U+2027, U+205F, U+206A and U+2030 (next to the refused ranges)" "$(printf 'echo \342\200\247 \342\201\237 \342\201\252 \342\200\260\n' | "$pocket" ask --item x --who test:asker --why z 2>&1 | grep -c -E '^[0-9a-f]{8}$')" 1
+check "ask accepts U+2027, U+205E, U+2070 and U+2030 (next to the refused ranges)" "$(printf 'echo \342\200\247 \342\201\236 \342\201\260 \342\200\260\n' | "$pocket" ask --item x --who test:asker --why z 2>&1 | grep -c -E '^[0-9a-f]{8}$')" 1
+# 7a: the rest of Unicode's default-ignorable code points, which show as nothing: refused in the command and in --why
+for u in 'cd 8f:U+034F' 'e1 9e b4:U+17B4' 'e1 9e b5:U+17B5' 'e1 a0 8b:U+180B' 'e1 a0 8e:U+180E' 'e1 a0 8f:U+180F' \
+         'e2 81 aa:U+206A' 'e2 81 af:U+206F' 'ef b8 80:U+FE00' 'ef b8 8d:U+FE0D' 'ef bf b0:U+FFF0' 'ef bf b8:U+FFF8' \
+         'ef bf b9:U+FFF9' 'ef bf bb:U+FFFB' 'f0 9b b2 a0:U+1BCA0' 'f0 9b b2 a3:U+1BCA3' 'f0 9d 85 b3:U+1D173' \
+         'f0 9d 85 ba:U+1D17A' 'f3 a0 84 80:U+E0100' 'f3 a0 87 af:U+E01EF' 'f3 a0 bf bf:U+E0FFF'; do
+  bytes=${u%%:*}; name=${u#*:}; ig=''
+  for b in $bytes; do ig=$ig$(printf '%b' "\\x$b"); done
+  printf 'echo a%sb\n' "$ig" | "$pocket" ask --item x --who test:asker --why z >/dev/null 2>&1; rc=$?
+  check "ask refuses $name" "$rc" 2
+  printf 'echo a' | "$pocket" ask --item x --who test:asker --why "a${ig}b" >/dev/null 2>&1; rc=$?
+  check "ask refuses a --why with $name" "$rc" 2
+done
+check "ask accepts U+FE0E and U+FE0F (text and emoji style), as in a warning sign" "$(printf 'echo \342\232\240\357\270\217 \342\232\240\357\270\216\n' | "$pocket" ask --item x --who test:asker --why $'\xe2\x9a\xa0\xef\xb8\x8f build' --does $'\xe2\x9c\x94\xef\xb8\x8f ok' 2>&1 | grep -c -E '^[0-9a-f]{8}$')" 1
+check "ask accepts U+034E, U+17B6, U+180A, U+1810, U+FE10, U+FFFC and U+1D17B (next to the refused ranges)" "$(printf 'echo \315\216 \341\236\266 \341\240\212 \341\240\220 \357\270\220 \357\277\274 \360\235\205\273\n' | "$pocket" ask --item x --who test:asker --why z 2>&1 | grep -c -E '^[0-9a-f]{8}$')" 1
+# the one table of every refused code point, as ranges: each one in a range is refused, and the one on either side is not.
+# It asks hidden_chars itself, taken from the script, so that thousands of code points cost no pocket run each.
+eval "$(sed -n '/^hidden_chars() {/,/^}/p' "$pocket")"
+u8() {  # code point; sets C to its UTF-8 bytes
+  local f
+  if (($1 < 0x80)); then printf -v f '\\x%02x' "$1"
+  elif (($1 < 0x800)); then printf -v f '\\x%02x\\x%02x' $((0xc0 | $1 >> 6)) $((0x80 | $1 & 63))
+  elif (($1 < 0x10000)); then printf -v f '\\x%02x\\x%02x\\x%02x' $((0xe0 | $1 >> 12)) $((0x80 | $1 >> 6 & 63)) $((0x80 | $1 & 63))
+  else printf -v f '\\x%02x\\x%02x\\x%02x\\x%02x' $((0xf0 | $1 >> 18)) $((0x80 | $1 >> 12 & 63)) $((0x80 | $1 >> 6 & 63)) $((0x80 | $1 & 63))
+  fi
+  printf -v C '%b' "$f"
+}
+missed='' extra=''
+for r in 80-a0 ad-ad 34f-34f 61c-61c 115f-1160 1680-1680 17b4-17b5 180b-180f 2000-200f 2028-202f 205f-206f 2800-2800 \
+         3000-3000 3164-3164 fe00-fe0d feff-feff ffa0-ffa0 fff0-fffb 1bca0-1bca3 1d173-1d17a e0000-e0fff; do
+  lo=$((16#${r%-*})) hi=$((16#${r#*-}))
+  for ((n = lo; n <= hi; n++)); do u8 "$n"; hidden_chars "a${C}b" || missed="$missed $n"; done
+  for n in $((lo - 1)) $((hi + 1)); do u8 "$n"; ! hidden_chars "a${C}b" || extra="$extra $n"; done
+done
+check "every code point in the table is refused" "${missed:0:200}" ''
+check "the code point on either side of each range is not" "$extra" ''
+# 7b: spaces that draw as a blank but are no blank to the blank-line check: a line of one looks empty, so a run of them
+# with blank lines between could hide the line that runs. Refused at ask, in --why, and at run on a rewritten entry.
+rm -f "$T"/ran/*
+for u in 'c2 a0:U+00A0' 'e1 9a 80:U+1680' 'e2 80 80:U+2000' 'e2 80 81:U+2001' 'e2 80 82:U+2002' 'e2 80 83:U+2003' \
+         'e2 80 84:U+2004' 'e2 80 85:U+2005' 'e2 80 86:U+2006' 'e2 80 87:U+2007' 'e2 80 88:U+2008' 'e2 80 89:U+2009' \
+         'e2 80 8a:U+200A' 'e2 80 af:U+202F' 'e2 81 9f:U+205F' 'e3 80 80:U+3000' 'e2 a0 80:U+2800'; do
+  bytes=${u%%:*}; name=${u#*:}; sp=''
+  for b in $bytes; do sp=$sp$(printf '%b' "\\x$b"); done
+  printf 'echo a\n%s\ntouch %s/ran/blank-evil\n' "$sp" "$T" > "$T/uni"
+  "$pocket" ask --item x --who test:asker --why z < "$T/uni" >/dev/null 2>&1; rc=$?
+  check "ask refuses a line of $name" "$rc" 2
+  err=$(printf 'echo a' | "$pocket" ask --item x --who test:asker --why "a${sp}b" 2>&1); rc=$?
+  check "ask refuses a --why with $name" "$rc $(grep -c 'invisible or direction-changing' <<<"$err")" "2 1"
+  id=$(ask "touch $T/ran/blank-orig"); chmod 600 "$T/state/run/$id.cmd"
+  cat "$T/uni" > "$T/state/run/$id.cmd"; refp "$id"
+  tap "run $id $(shasum -a 256 < "$T/state/run/$id.cmd" | cut -d' ' -f1)" >/dev/null 2>&1; rc=$?
+  check "run refuses a rewritten entry with a line of $name" "$rc $(ranfiles)" "2 0"
+done
+check "ask accepts U+00A1, U+1681, U+2010, U+2030, U+205E, U+2801 and U+3001 (next to the blank spaces)" "$(printf 'echo \302\241 \341\232\201 \342\200\220 \342\200\260 \342\201\236 \342\240\201 \343\200\201\n' | "$pocket" ask --item x --who test:asker --why z 2>&1 | grep -c -E '^[0-9a-f]{8}$')" 1
+check "ask accepts ordinary spaces, tabs and up to 5 blank lines" "$(printf 'echo a\t b\n\n\n\n\n\necho c\n' | "$pocket" ask --item x --who test:asker --why z 2>&1 | grep -c -E '^[0-9a-f]{8}$')" 1
 rm -f "$T"/ran/*
 for u in 'e2 80 ae:bidi override' 'c2 9b:C1 control'; do
   bytes=${u%%:*}; name=${u#*:}

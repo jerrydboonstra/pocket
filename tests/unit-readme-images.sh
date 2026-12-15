@@ -16,8 +16,15 @@ import zlib
 
 root = pathlib.Path(sys.argv[1]).resolve()
 allowed = {b"IHDR", b"PLTE", b"tRNS", b"IDAT", b"IEND"}
-pngs = sorted(p for p in root.rglob("*.png") if ".git" not in p.parts)
 fail = 0
+
+
+def pictures(top):
+    """The PNGs under <top>, the ones in a .git folder of its own left out."""
+    return sorted(p for p in top.rglob("*.png") if ".git" not in p.relative_to(top).parts)
+
+
+pngs = pictures(root)
 
 
 def chunks(data):
@@ -151,6 +158,15 @@ with tempfile.TemporaryDirectory() as tmp:
     good.write_bytes(planted(2, 16, 6, struct.pack(">HHHHHHHH", 0, 0, 0, 0, 65535, 0, 0, 65535)))
     if problems(good, pathlib.PurePosixPath("assets/push-clean.png")):
         print("FAIL self-test: a clean 16-bit RGBA capture was refused")
+        fail = 1
+    # a checkout that itself sits under a .git folder still shows its pictures, and not those in its own .git
+    top = pathlib.Path(tmp) / ".git" / "checkout"
+    for name in ("assets/in.png", ".git/out.png"):
+        (top / name).parent.mkdir(parents=True, exist_ok=True)
+        (top / name).write_bytes(good.read_bytes())
+    seen = [p.relative_to(top).as_posix() for p in pictures(top)]
+    if seen != ["assets/in.png"]:
+        print(f"FAIL self-test: a checkout under a .git folder shows {seen}, not its one picture")
         fail = 1
 print(f"ok   {len(pngs)} PNGs are whole and hold only their image; no colour under the captures' clear pixels" if not fail else "")
 sys.exit(fail)
