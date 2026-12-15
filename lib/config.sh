@@ -144,7 +144,9 @@ _pocket_read_deny() {  # path
     # pocket compares a command by its name without the folder, so an entry whose first word has one would never match
     first=${line%%[[:blank:]]*}
     case $first in */*) _pocket_bad "$f line $n: the first word must be a command name, not a path"; return 2 ;; esac
-    cfg_deny+=("$line")
+    # and it is kept in lower case: pocket compares command words in lower case, as a Mac's disk finds them (fold_case)
+    case $first in *[[:upper:]]*) first=$(printf '%s' "$first" | LC_ALL=C tr '[:upper:]' '[:lower:]') ;; esac
+    cfg_deny+=("$first${line:${#first}}")
   done < "$f"
   return 0
 }

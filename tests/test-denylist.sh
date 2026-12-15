@@ -284,6 +284,26 @@ allowed "echo mkfz diskutil list" "mkfz diskutil list"
 allowed "dd of=/dev/null count=0 if=/dev/zero 2>/dev/null; echo dd-done" "dd-done"
 mkdir -p "$T/perm"
 allowed "chmod -R 755 $T/perm" ""
+# 7b: a Mac's disk finds a command whatever its case (RM runs /bin/rm), and folds long s, sharp s, the Kelvin sign
+# and the fi-style ligatures to plain letters, so command words are compared folded. A word that only holds the
+# letters is not one.
+refused "recursive rm outside scratch" "RM -rf $T/ran"
+refused "recursive rm outside scratch" "Rm -Rf $T/ran"
+refused "recursive rm outside scratch" "/BIN/RM -rf $T/ran"
+refused "recursive rm outside scratch" "timeout 5 rM -r ~/x"
+refused "sudo" "SUDO ls"
+refused "sudo" "/usr/bin/Sudo -n true"
+refused "sudo" $'\xc5\xbfudo ls'
+refused "needs the Mac" "Op read x"
+refused "needs the Mac" "/usr/local/bin/OP read x"
+refused "$PROMPT_REASON" "PASSWD"
+refused "$PROMPT_REASON" $'pa\xc3\x9fwd'
+refused "force push" "GIT push --force origin feature/x"
+refused "global deny list: mkfs:*" "MKFS.ext4 /dev/sdz"
+refused "global deny list: diskutil erase*" $'di\xc5\xbfkutil eraseDisk APFS x disk9'
+refused "global deny list: diskutil zeroDisk*" "DiskUtil zeroDisk disk9"
+allowed "echo RMDIR Format OPEN Sudoku" "RMDIR Format OPEN Sudoku"
+allowed "rmdir $T/ran/none 2>/dev/null; echo rmdir-done" "rmdir-done"
 # wrappers, with and without option values, and ones no list names: every word that could start a refused
 # command is checked as one 
 refused "recursive rm outside scratch" "timeout 5 rm -rf ~/x"
@@ -341,19 +361,23 @@ recheck "sudo" "sudo true; touch $T/ran/r4"
 recheck "~/.claude" "ls ~/.claude; touch $T/ran/r5"
 recheck "needs the Mac" "op read x; touch $T/ran/r6"
 recheck "global deny list: mkfs:*" "mkfs /dev/sdz; touch $T/ran/r7"
+recheck "recursive rm outside scratch" "RM -Rf $T/ran; touch $T/ran/r9"
 # Keep a broken run-time guard away from the real ssh-agent too.
 recheck "$PROMPT_REASON" "export PATH=$T/stub:\$PATH; ssh-add -dx ~/.ssh/id_ed25519"
 recheck "$PROMPT_REASON" "export PATH=$T/stub:\$PATH; ssh-add -l -X"
 check "no edited entry ran" "$(ranfiles)" 0
 
 # a deny file adds entries, in the built-in list's syntax; each one's first word is checked like a built-in's
-printf '# mine\ncurl:*\nkubectl delete*\n' > "$T/deny"; chmod 600 "$T/deny"
+printf '# mine\ncurl:*\nkubectl delete*\nTerraform destroy*\n' > "$T/deny"; chmod 600 "$T/deny"
 allowed "curl https://example.com/x" "stub curl https://example.com/x"
 export POCKET_DENY=$T/deny
 refused "global deny list: curl:*" "curl https://example.com/x"
 refused "global deny list: curl:*" "cd /tmp && timeout 5 /usr/bin/curl -s x"
 refused "global deny list: kubectl delete*" "kubectl delete pod x"
 queued "kubectl get pods"
+refused "global deny list: curl:*" "CURL https://example.com/x"         # compared in lower case, like the built-in entries
+refused "global deny list: terraform destroy*" "terraform destroy x"   # an entry's first word is kept in lower case
+refused "global deny list: terraform destroy*" "TERRAFORM destroy x"
 refused "global deny list: mkfs:*" "mkfs /dev/sdz"       # the built-in entries stay
 recheck "global deny list: curl:*" "curl x; touch $T/ran/r8"
 check "no entry the deny file names ran" "$(ranfiles)" 0
