@@ -127,6 +127,7 @@ Every verb that reads or writes queue entries, plus `on`, `off` and `shortcut`, 
 pocket refuses some commands even if you would approve them, both when they are queued and again before they run:
 
 - a forced `git push`, or a push that deletes `main` or `master` (a `--prune` push counts when it names no branch or has `--all`);
+- a git alias, a remote's push refspec or its mirror mode set by `git -c`, `--config-env`, `git config` or `GIT_CONFIG_*`, any of which can turn a command into a forced push; `git send-pack` counts as a push;
 - a push with a `{a,b}` word over 300 characters, which is too long to check;
 - a recursive `rm` outside the scratch folders;
 - `sudo`;
