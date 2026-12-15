@@ -128,7 +128,7 @@ pocket refuses some commands even if you would approve them, both when they are 
 
 - a forced `git push`, or a push that deletes `main` or `master` (a `--prune` push counts when it names no branch or has `--all`);
 - a push with a `{a,b}` word over 300 characters, which is too long to check;
-- a recursive `rm` outside the scratch folders;
+- a recursive `rm` outside the scratch folders (a path with `*`, `?` or `[` counts as outside);
 - `sudo`;
 - a command that stops for a typed password: `security unlock-keychain` (even with `-p`, which would store the password), `passwd`, `su`, and `ssh-add` loading keys with no key file. `ssh-add -d`, `-l`, `-L` and `-D` are queued, and so is a named key file, even one with a passphrase; lock and unlock flags (`-x` and `-X`, including clusters such as `-dx`) are refused, with or without a key file;
 - anything naming `~/.claude` (Claude Code's own settings folder);

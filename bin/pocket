@@ -465,9 +465,11 @@ deny_global() {  # a simple command's words from its command word; prints the pa
   return 1
 }
 
-in_scratch() {  # a path the recursive rm names: under the scratchpad, with no .. and nothing left to expand
+# A glob counts as leaving: bash before 5.2 (a Mac's /bin/bash is 3.2) expands .? and .* to .., and a * or [ can match
+# a name the text does not show.
+in_scratch() {  # a path the recursive rm names: under the scratchpad, with no .., no glob and nothing left to expand
   local p=$1 s
-  case $p in *'$'*|*'..'/*|*/'..'|'..') return 1 ;; esac
+  case $p in *'$'*|*'..'/*|*/'..'|'..'|*[\*\?\[]*) return 1 ;; esac
   for s in $SCRATCH_PREFIXES; do [[ $p == "$s"?* ]] && return 0; done
   return 1
 }
