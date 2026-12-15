@@ -569,23 +569,49 @@ deny_push() {
   return 1
 }
 
+# A git config key set for one command can turn a push into a forced one, or any word into push: an alias, a remote's
+# push refspec (+ forces) or its mirror mode. Such a key given with -c, --config-env, git config or GIT_CONFIG_KEY_<n>
+# is refused, whatever its value; GIT_CONFIG_PARAMETERS is refused whole. Keys are compared in lower case, as git does.
+GIT_CONFIG_REASON="git alias or push config"
+git_config_key() {  # a key, or key=value; 0 when it is one of those
+  local k
+  k=$(printf '%s' "${1%%=*}" | tr '[:upper:]' '[:lower:]')
+  case $k in alias.*|remote.*.push|remote.*.mirror) return 0 ;; esac
+  return 1
+}
+
 deny_command() {  # words of one simple command (from its command word); prints the reason and returns 0 when refused
   local cmd=${1##*/} a hit recursive=no ends=no npaths=0 outside=no
   shift
   hit=$(deny_global "$cmd${*:+ $*}") && { echo "global deny list: $hit"; return 0; }
   case $cmd in
-    git)  # skip git's global options to reach the subcommand
+    git)  # skip git's global options to reach the subcommand, reading each -c and --config-env key on the way
       while [ $# -gt 0 ]; do
-        case $1 in -C|-c|--git-dir|--work-tree|--namespace|--exec-path|--config-env) shift; [ $# -gt 0 ] && shift ;; -*) shift ;; *) break ;; esac
+        case $1 in
+          -c|--config-env) shift; [ $# -gt 0 ] || break; git_config_key "$1" && { echo "$GIT_CONFIG_REASON"; return 0; }; shift ;;
+          --config-env=*) git_config_key "${1#*=}" && { echo "$GIT_CONFIG_REASON"; return 0; }; shift ;;
+          -C|--git-dir|--work-tree|--namespace|--exec-path) shift; [ $# -gt 0 ] && shift ;;
+          -*) shift ;;
+          *) break ;;
+        esac
       done
-      [ "${1:-}" = push ] || return 1
+      case ${1:-} in
+        push|send-pack) ;;   # send-pack is push's plumbing: --force, --mirror and +refspecs force the same way
+        config) shift
+                for a in "$@"; do
+                  case $a in -*) ;; *) git_config_key "$a" && { echo "$GIT_CONFIG_REASON"; return 0; } ;; esac
+                done
+                return 1 ;;
+        *) return 1 ;;
+      esac
       shift
       hit=$(deny_push "$@") && { echo "$hit"; return 0; } ;;
     rm)
       for a in "$@"; do
         if [ $ends = no ] && [ "$a" = -- ]; then ends=yes; continue; fi
         if [ $ends = no ]; then
-          case $a in --recursive) recursive=yes; continue ;; --*) continue ;; -*[rR]*) recursive=yes; continue ;; -?*) continue ;; esac
+          # GNU rm takes any unambiguous prefix of a long option, and --r is already only --recursive
+          case $a in --r*) [[ recursive == "${a#--}"* ]] && recursive=yes; continue ;; --*) continue ;; -*[rR]*) recursive=yes; continue ;; -?*) continue ;; esac
         fi
         npaths=$((npaths + 1))
         in_scratch "$a" || outside=yes
@@ -705,6 +731,10 @@ deny_problem() {  # reads the text on stdin; prints the reason and returns 0 whe
     # (timeout 5, nice -n 10, env -u X, xargs -n 1, find -exec, one not listed here) hides it. A word that only
     # names one (echo rm -rf x) is refused too: that costs you a terminal, like op.
     for ((j = 0; j < n; j++)); do
+      case ${w[j]} in   # git config from the environment, in any word: an assignment can stand before git or be exported
+        GIT_CONFIG_PARAMETERS=*) echo "$GIT_CONFIG_REASON"; return 0 ;;
+        GIT_CONFIG_KEY_*=*) git_config_key "${w[j]#*=}" && { echo "$GIT_CONFIG_REASON"; return 0; } ;;
+      esac
       case ${w[j]} in   # by the whole word or a bin/ path: /etc/passwd is a file, not the command
         security|passwd|su|ssh-add|*/bin/security|*/bin/passwd|*/bin/su|*/bin/ssh-add)
           [ "$reason" = sudo ] || { reason2=$(deny_prompt "${w[@]:j}") && { echo "$reason2"; return 0; }; } ;;
