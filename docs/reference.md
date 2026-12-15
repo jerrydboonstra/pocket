@@ -32,7 +32,7 @@ printf 'date\n' | pocket ask --item release-check --who linux:build-bot \
   --why "Build is green." --does "Print the date."
 ```
 
-`ask` prints an id. An entry waits 4 hours for your tap, runs at most once, and runs only if it is still the text that was queued: `ask` stores a fingerprint of it (a SHA-256, first line of its `.meta` file), and every read of a waiting entry (`card`, `full`, `hash`, `text`, `show`, `copy`, `run`) refuses a text that no longer matches, or an entry queued by an older pocket that has none, with a sentence that says so and exit 2. The hash the device sends back to `run` is a second check, of what it was shown. `pocket result <id>` shows What, Why and Do lines, then the status, exit code and output; the device sees the same after Go or Skip.
+`ask` prints an id. An entry waits 4 hours for your tap, runs at most once, and runs only if it is still the text that was queued: `ask` stores a fingerprint of it (a SHA-256, first line of its `.meta` file), and every read of a waiting entry (`card`, `full`, `hash`, `text`, `show`, `copy`, `run`) refuses a text that no longer matches, or an entry queued by an older pocket that has none, with a sentence that says so and exit 2. The hash the device sends back to `run` is a second check, of the text the shortcut read when it opened: Go sends it whether or not you opened Full command, so read the command there before Go. `pocket result <id>` shows What, Why and Do lines, then the status, exit code and output; the device sees the same after Go or Skip.
 
 **`ask` needs three options and the command on standard input.**
 
