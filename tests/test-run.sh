@@ -790,7 +790,7 @@ out=$(PATH=$T/noln:$PATH replace "$y" "echo n" 2>&1); rc=$?
 check "a failed write: exit 2" "$rc" 2
 check "a failed write says the old one still waits" "$(head -1 <<<"$out")" "pocket: ask: could not write the entry; $y is not replaced and still waits"
 check "a failed write: nothing queued, the old one pending and unlocked" "$(entries) $(st "$y") $([ -e "$T/state/run/$y.lock" ] && echo locked || echo free)" "$count pending free"
-check "the verb lists name withdraw" "$("$pocket" nosuchverb 2>&1 | sed -n 2p)" "verbs: on off state ask withdraw show result key shortcut where push version"
+check "the verb lists name withdraw" "$("$pocket" nosuchverb 2>&1 | sed -n 2p)" "verbs: on off state ask withdraw show result log key shortcut where push version"
 # Invoke the losing tap synchronously while replacement owns the lock but has not linked the new entry yet.
 # No scheduler timing or retry is involved: the ln fixture calls the tap before allowing replacement to continue.
 mkdir "$T/end-race"

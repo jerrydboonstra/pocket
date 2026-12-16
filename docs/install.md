@@ -135,4 +135,4 @@ If the phone cannot reach the computer, follow [If the phone can't connect](phon
 - **The shortcut:** on each device, delete the `Pocket` shortcut in the Shortcuts app, and `Attach` if you made it.
 - **The Claude Code plugin:** if you installed it, run `claude plugin uninstall pocket@pocket`, and `claude plugin marketplace remove pocket` if you added the marketplace.
 - **Key backups:** each `pocket key add` that adds a new key or updates an older line leaves `~/.ssh/authorized_keys.bak-pocket-<date>-<time>.<suffix>`, a copy of the file as it was. They hold the keys it had, so delete them once you no longer want those.
-- **Your settings and entries:** `~/.config/pocket` holds the config, hosts and deny files, and `~/.local/state/pocket` (your `state_dir`) holds the queue and the shortcut it made. Delete them too if you want nothing left.
+- **Your settings and entries:** `~/.config/pocket` holds the config, hosts and deny files, and `~/.local/state/pocket` (your `state_dir`) holds the queue, the tap log and the shortcut it made. Delete them too if you want nothing left.
