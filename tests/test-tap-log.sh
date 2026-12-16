@@ -195,27 +195,66 @@ check "past 256 KB: the new taps.log holds the tap's line" "$(lines):$(lastf)" "
 check "log reads the rolled file, then taps.log" "$("$pocket" log 2)" "$(tail -n 1 "$T/state/$rolled"; cat "$LOG")"
 check "a rolled file is readable only by its owner" "$(ls -l "$T/state/$rolled" | cut -c1-10)" "-rw-------"
 
-# only the newest rolled file is kept
+# only the newest rolled file is kept; a file that only looks like one is yours, and stays
+ROLLED_RE='^taps-rolled-[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{6}Z\.log$'
+rolled_n() { (cd "$T/state" && ls) | grep -cE "$ROLLED_RE"; }
 printf 'old\n' > "$T/state/taps-rolled-2000-01-01T000000Z.log"
+printf 'mine-1\n' > "$T/state/taps-rolled-mine.log"
+printf 'mine-2\n' > "$T/state/taps-rolled-2000-01-01T000000Z-copy.log"
+check "log reads only a rolled file pocket named" "$("$pocket" log 100000 | grep -c mine)" 0
 cp "$T/state/$rolled" "$LOG"
 sleep 1   # a new name for the next roll
 tap on > /dev/null
-check "a second roll keeps only the newest rolled file" "$(cd "$T/state" && ls taps-rolled-*.log | wc -l | tr -d ' ')" 1
+check "a second roll keeps only the newest rolled file" "$(rolled_n)" 1
 check "the 2000 file is gone" "$([ -e "$T/state/taps-rolled-2000-01-01T000000Z.log" ] && echo kept || echo gone)" gone
+check "a roll keeps a taps-rolled-mine.log you made" "$(cat "$T/state/taps-rolled-mine.log" 2>/dev/null)" mine-1
+check "a roll keeps a taps-rolled-<time>-copy.log you made" "$(cat "$T/state/taps-rolled-2000-01-01T000000Z-copy.log" 2>/dev/null)" mine-2
+rm -f "$T/state/taps-rolled-mine.log" "$T/state/taps-rolled-2000-01-01T000000Z-copy.log"
+# a tap stopped mid-roll until its lock ran out (a sleep, SIGSTOP) leaves the roll to a later tap: another may have rolled
+# meanwhile, and renaming a short new log would then delete the full rolled file. A fake date on PATH moves the clock,
+# after the tap's first `date +%s` (the one that takes the lock), to the first second of the slot after the lock's two:
+# the earliest moment another tap could hold the lock.
+ours=$(cd "$T/state" && ls | grep -E "$ROLLED_RE")
+cp "$T/state/$ours" "$LOG"
+big=$(wc -c < "$LOG" | tr -d ' ')
+mkdir -p "$T/stall"
+cat > "$T/stall/date" <<'DATE'
+#!/bin/bash
+# date: the first +%s is the real time t; every later one is the first second of slot t/60 + 2
+d=${0%/*}
+if [ "$*" = +%s ]; then
+  if [ -s "$d/t" ]; then t=$(cat "$d/t"); echo $(( (t / 60 + 2) * 60 )); exit; fi
+  /bin/date +%s | tee "$d/t"; exit
+fi
+exec /bin/date "$@"
+DATE
+chmod +x "$T/stall/date"
+sleep 1   # a roll now would get a new name, so "no roll" below can tell
+PATH="$T/stall:$PATH" tap "skip 0badc0de" > /dev/null 2>&1
+check "a roll whose lock ran out: no roll" "$(cd "$T/state" && ls | grep -E "$ROLLED_RE")" "$ours"
+check "a roll whose lock ran out: the line goes on the end of taps.log" "$(( $(wc -c < "$LOG") > big )):$(lastf)" "1:skip 0badc0de - no-entry $ADDR"
+check "a roll whose lock ran out: its locks are gone" "$(cd "$T/state" && ls | grep -c '^taps\.roll\.')" 0
+rolled=$ours
 
+# The roll lock's name holds the minute: taps.roll.<seconds since 1970 / 60>.lock. A tap takes this minute's and the
+# next's, so a crash's lock is in the way for two minutes at most. The tests hold three in a row: a tap that starts in
+# the next minute still finds its two taken.
+slot() { echo $(( $(date +%s) / 60 )); }
+hold_locks() { local s; s=$(slot); for k in "$s" $(( s + 1 )) $(( s + 2 )); do rm -f "$T/state/taps.roll.$k.lock"; "$@" "$T/state/taps.roll.$k.lock"; done; }
+free_locks() { (cd "$T/state" && rm -f taps.roll.*.lock taps.roll.lock); }
 # a held roll lock: the tap writes its line and goes on, without rolling
-was=$(cd "$T/state" && ls taps-rolled-*.log)
+was=$(cd "$T/state" && ls | grep -E "$ROLLED_RE")
 cp "$T/state/$was" "$LOG"
 big=$(wc -c < "$LOG" | tr -d ' ')
-: > "$T/state/taps.roll.lock"
+hold_locks touch
 sleep 1   # a roll now would get a new name, so "no roll" below can tell
 start=$SECONDS
 tap on > /dev/null
 check "a held roll lock: the tap doesn't wait" "$(( SECONDS - start < 3 ))" 1
 check "a held roll lock: the line goes on the end of taps.log" "$(( $(wc -c < "$LOG") > big )):$(lastf)" "1:on - - on $ADDR"
-check "a held roll lock: no roll" "$(cd "$T/state" && ls taps-rolled-*.log)" "$was"
+check "a held roll lock: no roll" "$(cd "$T/state" && ls | grep -E "$ROLLED_RE")" "$was"
 # a FIFO at the lock path: the tap neither opens it nor waits
-rm -f "$T/state/taps.roll.lock"; mkfifo "$T/state/taps.roll.lock"
+free_locks; hold_locks mkfifo
 big=$(wc -c < "$LOG" | tr -d ' ')
 rm -f "$T/lockfifo.rc"
 ( tap on > /dev/null 2>&1; echo $? > "$T/lockfifo.rc" ) &
@@ -223,20 +262,151 @@ lockfifo_pid=$!
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -s "$T/lockfifo.rc" ] && break; sleep 0.25; done
 check "a FIFO at the roll lock: the tap doesn't wait for a reader" "$(cat "$T/lockfifo.rc" 2>/dev/null)" 0
 check "a FIFO at the roll lock: the line goes on the end of taps.log" "$(( $(wc -c < "$LOG") > big )):$(lastf)" "1:on - - on $ADDR"
-if [ ! -s "$T/lockfifo.rc" ]; then cat "$T/state/taps.roll.lock" > /dev/null 2>&1 & sleep 1; fi   # free a stuck tap
+if [ ! -s "$T/lockfifo.rc" ]; then   # free a stuck tap, then the readers, whichever FIFO it opened
+  freers=''; for f in "$T"/state/taps.roll.*.lock; do cat "$f" > /dev/null 2>&1 & freers="$freers $!"; done
+  sleep 1; kill $freers 2>/dev/null; wait $freers 2>/dev/null
+fi
 kill "$lockfifo_pid" 2>/dev/null; wait "$lockfifo_pid" 2>/dev/null
-rm -f "$T/state/taps.roll.lock"; : > "$T/state/taps.roll.lock"
-# a lock a crash left behind doesn't stop rolling for good
-touch -t 200001010000 "$T/state/taps.roll.lock"
+free_locks
+# a lock a crash left behind doesn't stop rolling for good: four minutes on, the same locks are in nobody's way. A temp
+# file a tap killed while taking the lock left (taps.roll.<slot>.XXXXXX) goes then too.
+hold_locks touch
+: > "$T/state/taps.roll.$(slot).Ab12Cd"
+mkdir -p "$T/later"
+printf '#!/bin/bash\n# date, four minutes on\nif [ "$*" = +%%s ]; then echo $(( $(/bin/date +%%s) + 240 )); else exec /bin/date "$@"; fi\n' > "$T/later/date"
+chmod +x "$T/later/date"
 sleep 1   # a new name: two rolls in one second would share it
+PATH="$T/later:$PATH" tap on > /dev/null
+check "a crash's roll lock, four minutes on: the log rolls" "$(lines):$(lastf)" "1:on - - on $ADDR"
+check "a crash's roll lock, four minutes on: the old locks are gone" "$(cd "$T/state" && ls | grep -c '^taps\.roll\..*\.lock$')" 0
+check "a crash's temp file, four minutes on: gone" "$(ls "$T/state" | grep -c '\.Ab12Cd$')" 0
+free_locks
+
+# both of the lock's names count: a tap that finds only the next minute's taken (another tap took it at the end of this
+# minute, with the one after) doesn't roll. Holding the next two keeps this true across a minute tick.
+fill() { awk 'BEGIN { for (i = 1; i <= 3000; i++) printf "2026-01-01T00:00:00Z on - - on 192.0.2.%03d%s\n", i % 256, "-padding-padding-padding-padding-padding-padding-padding" }' > "$LOG"; }
+was=$(cd "$T/state" && ls | grep -E "$ROLLED_RE"); fill; big=$(wc -c < "$LOG" | tr -d ' ')
+s=$(slot); : > "$T/state/taps.roll.$(( s + 1 )).lock"; : > "$T/state/taps.roll.$(( s + 2 )).lock"
+sleep 1   # a roll now would get a new name, so "no roll" below can tell
 tap on > /dev/null
-check "an old roll lock: the log rolls" "$(lines):$(lastf)" "1:on - - on $ADDR"
-check "an old roll lock: the lock is gone" "$([ -e "$T/state/taps.roll.lock" ] && echo held || echo gone)" gone
+check "the next minute's lock held: no roll" "$(cd "$T/state" && ls | grep -E "$ROLLED_RE")" "$was"
+check "the next minute's lock held: the line goes on the end of taps.log" "$(( $(wc -c < "$LOG") > big )):$(lastf)" "1:on - - on $ADDR"
+free_locks
+
+# no time for the rolled file's name (date fails): no roll, and nothing renamed to a name no one reads or removes
+mkdir -p "$T/nodate"
+cat > "$T/nodate/date" <<'DATE'
+#!/bin/bash
+# date, failing for the rolled file's name
+if [ "$*" = '-u +%Y-%m-%dT%H%M%SZ' ]; then exit 1; fi
+exec /bin/date "$@"
+DATE
+chmod +x "$T/nodate/date"
+big=$(wc -c < "$LOG" | tr -d ' ')
+PATH="$T/nodate:$PATH" tap on > /dev/null 2>&1
+check "no time for the rolled name: nothing renamed, nothing removed" "$(cd "$T/state" && ls | grep '^taps-rolled-')" "$was"
+check "no time for the rolled name: the line goes on the end of taps.log" "$(( $(wc -c < "$LOG") > big )):$(lastf)" "1:on - - on $ADDR"
+check "no time for the rolled name: its locks are gone" "$(cd "$T/state" && ls | grep -c '^taps\.roll\..*\.lock$')" 0
+
+# A tap stopped just before its rename, while another tap rolled the full log and started a new one, renames that new,
+# short log: it must not delete the full rolled file for it. A fake date on PATH plays the other tap at the stopped tap's
+# last look at the clock (its second `date +%s`).
+rm -f "$T"/state/taps-rolled-*; fill
+mkdir -p "$T/late"
+cat > "$T/late/date" <<'DATE'
+#!/bin/bash
+# date: at the second +%s, another tap rolls the full log and starts a new one
+d=${0%/*}
+if [ "$*" = +%s ]; then
+  if [ -e "$d/first" ] && [ ! -e "$d/rolled" ]; then
+    : > "$d/rolled"
+    mv "$POCKET_STATE_DIR/taps.log" "$POCKET_STATE_DIR/taps-rolled-2099-01-01T000000Z.log"
+    printf '2026-01-01T00:00:00Z on - - on 192.0.2.1\n' > "$POCKET_STATE_DIR/taps.log"
+  fi
+  : > "$d/first"
+fi
+exec /bin/date "$@"
+DATE
+chmod +x "$T/late/date"
+sleep 1
+PATH="$T/late:$PATH" tap "skip 0badc0de" > /dev/null 2>&1
+check "a stopped tap's late roll: the other tap ran" "$([ -e "$T/late/rolled" ] && echo yes || echo no)" yes
+check "a stopped tap's late roll: the full rolled file is kept" "$(wc -l < "$T/state/taps-rolled-2099-01-01T000000Z.log" 2>/dev/null | tr -d ' ')" 3000
+check "a stopped tap's late roll: its line is written" "$(lastf)" "skip 0badc0de - no-entry $ADDR"
+rm -f "$T"/state/taps-rolled-*
+fill; tap on > /dev/null   # one rolled file again, for the tests below
+free_locks
+
+# Two taps at a full log, one already inside the roll: the other must not take the lock too. A fake date on PATH holds
+# tap A in the roll (the call for the rolled file's name, made under the lock) while tap B runs into it; B's own first
+# `date +%s` starts A and waits until A holds the roll. An old lock is left as a crash would leave it, so a tap that
+# clears stale locks meets one here.
+R=$T/race; mkdir -p "$R/bin"
+cat > "$R/bin/date" <<'DATE'
+#!/bin/bash
+# date, with hooks for the race test: TAPROLE says which tap this is
+r=$RACE_DIR
+if [ "${TAPROLE-}" = B ] && [ "$*" = +%s ] && [ ! -e "$r/b-started" ]; then
+  : > "$r/b-started"
+  TAPROLE=A SSH_ORIGINAL_COMMAND=$RACE_TAP "$RACE_POCKET" --door > /dev/null 2>&1 < /dev/null &
+  echo $! > "$r/a.pid"
+  n=0; while [ ! -e "$r/a-holds" ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+fi
+if [ "$*" = '-u +%Y-%m-%dT%H%M%SZ' ]; then
+  case ${TAPROLE-} in
+    A) : > "$r/a-holds"; n=0; while [ ! -e "$r/a-go" ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n + 1)); done ;;
+    B) if [ -e "$r/a-holds" ] && [ ! -e "$r/a-go" ]; then : > "$r/both-held"; fi ;;
+  esac
+fi
+exec /bin/date "$@"
+DATE
+chmod +x "$R/bin/date"
+rm -f "$T"/state/taps-rolled-*
+awk 'BEGIN { for (i = 1; i <= 3000; i++) printf "2026-01-01T00:00:00Z on - - on 192.0.2.%03d%s\n", i % 256, "-padding-padding-padding-padding-padding-padding-padding" }' > "$LOG"
+: > "$T/state/taps.roll.lock"; touch -t 200001010000 "$T/state/taps.roll.lock"   # a crash's old lock, by the single name a
+s=$(( 946684800 / 60 )); : > "$T/state/taps.roll.$s.lock"   # lock that clears stale locks would use, and by a slot's name
+RACE_DIR=$R RACE_POCKET=$pocket RACE_TAP="skip 0badc0de" TAPROLE=B PATH="$R/bin:$PATH" tap "skip 0badc0de" > /dev/null 2>&1
+check "the race test ran: A held the roll when B reached it" "$([ -e "$R/a-holds" ] && echo yes || echo no)" yes
+sleep 1   # A's rolled file gets a name of its own
+: > "$R/a-go"
+apid=$(cat "$R/a.pid" 2>/dev/null)
+n=0; while [ -n "$apid" ] && kill -0 "$apid" 2>/dev/null && [ $n -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+check "a tap that meets an old lock doesn't take the roll another tap holds" "$([ -e "$R/both-held" ] && echo "both held it" || echo one)" one
+total=0; for f in "$T"/state/taps-rolled-*.log "$LOG"; do [ -f "$f" ] && total=$(( total + $(wc -l < "$f") )); done
+check "two taps at a full log: every line kept (3000 old, 2 new)" "$total" 3002
+check "two taps at a full log: both lines written" "$(cat "$T"/state/taps-rolled-*.log "$LOG" | grep -c ' skip 0badc0de - no-entry ')" 2
+free_locks
+
+# ---- a roll between two looks at taps.log ----
+# The write looks at the path before it opens it, so a FIFO is never opened. If another tap rolls the log away between
+# two of those looks, the line must still be written. Nothing outside bash runs between them, so this loads the tap
+# log's functions and makes plain_file roll the log away the first time the write looks at it.
+# gap [other]: with other, another tap also starts the new taps.log just after the first look, before the next one
+gap() (
+  STATE_DIR=$T/gap RUN_DIR=$T/gap/run TAP_LOG=$T/gap/taps.log
+  rm -rf "$STATE_DIR"; mkdir -p "$STATE_DIR"; printf 'an old line\n' > "$TAP_LOG"
+  eval "$(sed -n '/^# ---- the tap log/,/^# log \[n\]/p' "$pocket")"
+  other=${1-}
+  plain_file() {   # another tap rolls the log away just as this one looks
+    local r
+    if [ -n "${armed-}" ] && [ "$1" = "$TAP_LOG" ] && [ "${FUNCNAME[1]}" != tap_log_roll ]; then
+      armed=''; mv "$TAP_LOG" "$STATE_DIR/taps-rolled-2026-01-01T000000Z.log"
+      [ -f "$1" ] && [ ! -L "$1" ]; r=$?
+      if [ -n "$other" ]; then printf 'another tap\n' >> "$TAP_LOG"; fi
+      return "$r"
+    fi
+    [ -f "$1" ] && [ ! -L "$1" ]
+  }
+  tap_verb=on tap_word=on armed=1 SSH_CLIENT="$ADDR 50022 22" tap_log_write 0 > /dev/null 2>&1
+  grep -v '^another tap$' "$TAP_LOG" 2>/dev/null | cut -d' ' -f2-
+)
+check "a roll between two looks at taps.log: the line is still written" "$(gap)" "on - - on $ADDR"
+check "a roll, then another tap's new taps.log, between two looks: the line is still written" "$(gap other)" "on - - on $ADDR"
 
 # ---- two taps at the same moment ----
 mv "$LOG" "$T/saved2.log"
-for i in 1 2 3 4 5 6 7 8 9 10; do tap on > /dev/null 2>&1 & done
-wait
+taps=''; for i in 1 2 3 4 5 6 7 8 9 10; do tap on > /dev/null 2>&1 & taps="$taps $!"; done
+wait $taps   # only the ten: a stray reader left above must not hang the suite
 check "ten taps at once: ten lines" "$(lines)" 10
 check "ten taps at once: each line whole" "$(grep -cE "${TIME_RE}on - - on $ADDR\$" "$LOG")" 10
 
