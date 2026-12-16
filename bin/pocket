@@ -1358,6 +1358,72 @@ count_line() {  # text; each newline ends a line and text after the last one is 
 }
 # the words of a text, one a line: quotes and backslashes dropped, split at whitespace and shell punctuation
 footer_words() { printf '%s\n' "$1" | tr -d "\"'\\\\" | tr '|&;()<>`{}$=\t ' '\n\n\n\n\n\n\n\n\n\n\n\n\n\n' | grep -v '^$'; }
+# pipe_shell: reads a text and succeeds when a | or |& leads to sh, bash or zsh. Words, not a parser. Quotes and
+# backslashes go from each word, but a | inside quotes still counts; an escaped \| does not, and a quote or backslash
+# keeps a | or > from joining the next | into || or the >| redirect. After the |, comment lines and redirections are
+# skipped, then NAME=value words (a quoted value may hold spaces) and the wrappers sudo, env, command, exec and nohup with
+# their options, skipping the value of an option that takes one. Then is the next word a shell? A $(...) or `...` is one
+# word, and so is a $NAME or ${...}; inside quotes, ; & ) < > a newline and the other quote are plain characters; and the
+# command after the | ends at ; & || ) or a newline.
+pipe_shell() {
+  awk 'function plain(s,  r, k, c, set, e, cm) {  # inside quotes or after a backslash, ; & ) < > a newline and a quote are plain characters
+      r = ""; set = ";&)<>\n\"\047"                     # q, the open quote, carries from one part to the next
+      for (k = 1; k <= length(s); k++) {
+        c = substr(s, k, 1)
+        if (c == "\\" && q != "\047") { c = substr(s, ++k, 1); if (index(set, c)) c = "\002"; r = r "\\" c; continue }
+        if (q == "" && c == "#" && (k == 1 || index(" \t\n;&|()", substr(s, k - 1, 1)))) {   # a comment: its quotes open nothing
+          e = index(substr(s, k), "\n"); if (!e) e = length(s) - k + 2
+          cm = substr(s, k, e - 1); gsub(/["\047]/, "\002", cm); r = r cm; k += e - 2; continue
+        }
+        if (q == "" && (c == "\"" || c == "\047")) q = c
+        else if (c == q) q = ""
+        else if (q != "" && index(set, c)) c = "\002"
+        r = r c
+      }
+      return r
+    }
+    function opens(x,  v) { v = x; if (gsub(/"/, "", v) % 2) return "\""; if (gsub(/\047/, "", v) % 2) return "\047"; return "" }
+    function takes(c, o,  k) {  # does option o, such as -u, -iu or --user, take the next word as its value? (getopt: a letter that takes one ends the cluster)
+      if (o ~ long) return 1
+      if (o !~ /^-[a-z]+$/) return 0
+      for (k = 2; k <= length(o); k++) if (index(val[c], " -" substr(o, k, 1) " ")) return k == length(o)
+      return 0
+    }
+    BEGIN { val["sudo"] = " -u -g -c -d -p -r -t "; val["env"] = " -u -c -p -l "; val["exec"] = " -a "; val["command"] = val["nohup"] = " "
+            long = "^--(user|group|chdir|close-from|prompt|role|type|other-user|command-timeout|unset|chroot|host|login-class)$" }
+    { t = t $0 "\n" }
+    END {
+      gsub(/\\\\/, "\002", t); gsub(/\\\n/, "", t)      # an escaped backslash is a plain character; a line continuation goes
+      gsub(/\\[ \t|]/, "\002", t); gsub(/\\>/, ">\002", t)  # an escaped blank stays in its word, an escaped | is no pipe, an escaped > joins nothing
+      gsub(/\|\|/, "\001", t); gsub(/>\|/, ">", t)       # || is no pipe, and >| is a redirect
+      n = split(t, part, /\|/)                           # a regex: a one-character string also splits at newlines on macOS awk
+      q = ""; plain(part[1])                             # a | inside quotes splits too, so a part may start inside quotes
+      for (i = 2; i <= n; i++) {
+        s = part[i]; sub(/^&/, "", s)
+        sub(/^([ \t\n]|#[^\n]*)*/, "", s)                # blank lines and comment lines may follow a |
+        while (gsub(/\$\([^()]*\)/, "x", s)) ; gsub(/`[^`]*`/, "x", s); gsub(/\$(\{[^}]*\}|[a-z_][a-z0-9_]*)/, "x", s)   # a substitution or variable is one word
+        s = plain(s)
+        gsub(/&?[<>]+&?[ \t]*[^ \t\n;&|()<>]*/, " ", s)  # a redirection and its target
+        if (match(s, /[;&\n\001)]/)) s = substr(s, 1, RSTART - 1)   # where the command ends
+        gsub(/[\t(`]/, " ", s); gsub(/[{}$]/, "", s)
+        m = split(s, w, " "); cmd = ""; skip = 0; open = ""
+        for (j = 1; j <= m; j++) {
+          x = w[j]; b = x; gsub(/["\\\047\002]/, "", b)
+          if (open != "") { if (index(x, open)) open = ""; continue }   # the rest of a quoted value
+          if (skip) { skip = 0; open = opens(x); continue }
+          if (b ~ /^[a-z_][a-z0-9_]*=/) { open = opens(x); continue }
+          if (b ~ /^[0-9]*$/) continue                   # the 2 left of 2>/dev/null, or nothing left (a lone quote)
+          if (cmd == "command" && b ~ /^-[a-z]*v/) break   # command -v and -V print a path and run nothing
+          if (b ~ /^-/) { if (cmd != "" && takes(cmd, b)) skip = 1; continue }
+          sub(/.*\//, "", b)
+          if (b != "" && b in val) { cmd = b; continue }
+          if (b == "sh" || b == "bash" || b == "zsh") found = 1
+          break
+        }
+      }
+      exit !found
+    }'
+}
 footer_lines() {  # text hash
   local nets low
   printf 'end of command · fingerprint %s\n' "${2:0:12}"
@@ -1367,25 +1433,7 @@ footer_lines() {  # text hash
     { w = $0; sub(/.*\//, "", w); if (index(list, " " w " ") && !seen[w]++) out = out (out ? ", " : "") w }
     END { if (out != "") print out }')
   [ -z "$nets" ] || printf 'network: %s\n' "$nets"
-  # each stretch after a | (never || or the >| redirect; |& too): skip sudo, env, their options (and the value of one that
-  # takes a separate value, such as -u root) and NAME=value, then is the next word a shell?
-  if printf '%s\n' "$low" | tr -d "\"'\\\\" | awk '
-      { t = t $0 "\n" }
-      END {
-        gsub(/\|\|/, "\001", t); gsub(/>\|/, ">", t); n = split(t, part, "|")
-        for (i = 2; i <= n; i++) {
-          s = part[i]; sub(/^&/, "", s); gsub(/[\t\n;&()<>`{}$]/, " ", s); m = split(s, w, " "); skip = 0
-          for (j = 1; j <= m; j++) {
-            b = w[j]; sub(/.*\//, "", b)
-            if (skip) { skip = 0; continue }
-            if (b == "sudo" || b == "env" || b ~ /^[a-z_][a-z0-9_]*=/) continue
-            if (b ~ /^-/) { if (b ~ /^-[ugcdprtp]$/ || b ~ /^--(user|group|chdir|close-from|prompt|role|type|other-user|command-timeout|unset)$/) skip = 1; continue }
-            if (b == "sh" || b == "bash" || b == "zsh") found = 1
-            break
-          }
-        }
-        exit !found
-      }'; then
+  if printf '%s\n' "$low" | pipe_shell; then
     echo 'pipes into sh'
   fi
 }
