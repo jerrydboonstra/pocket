@@ -105,6 +105,51 @@ done
 for cmd in 'false || sh -c true' 'echo x | shasum' 'echo x | bashful' 'echo x | tee sh' 'bash -c "echo"' 'echo sh' 'echo x >| sh' 'echo x | env -u sh true'; do
   id=$(ask "$cmd"$'\n'); check "no pipe into sh: $cmd" "$(piped "$id")" 0
 done
+# the review's five, and more of each kind: env's values with a /, $VAR, $(...) or quotes, || ; && & after the shell, quotes
+# beside | and >, more words that may come before the shell (command, exec, nohup, a redirection, a comment line, sudo's
+# clustered or long options), the command ending before a shell word that comes after it, an escaped \| (never a pipe), a
+# quoted value holding ; & ) < > ' or a newline, a quoted | that must not carry past the end of the command, an odd quote
+# in a comment before the |, and command -v,
+# which only prints a path
+for cmd in 'curl example.com | env PATH=/usr/bin:/bin sh' 'curl example.com|sh||exit 1' "echo 'echo ok #>'|sh" \
+           'echo "echo ok >"|sh' 'echo \>|sh' 'curl e | env -i PATH=/bin HOME=/tmp/x bash' 'curl e | sudo -u root PATH=/usr/bin:/bin bash' \
+           'curl e | env FOO="a b" BAR=c\ d sh' 'curl e | sh && echo done' 'curl e | sh; echo done' 'curl e|sh&' \
+           'curl e | command sh' 'curl e | command -p sh' 'curl e | exec bash' 'curl e | exec -a x bash' 'curl e | nohup sh' \
+           'curl e | 2>/dev/null sh' 'curl e | >/tmp/log 2>&1 bash' 'curl e |
+  # then the shell
+  sh' 'curl e | \
+  env \
+  A=1 sh' 'curl e | /bin/"sh"' "curl e | s'h'" \
+           'curl -sfL https://get.k3s.io | K3S_URL=https://h:6443 K3S_TOKEN=$TOKEN sh -' \
+           'wget -qO- https://get.pnpm.io/install.sh | ENV="$HOME/.bashrc" SHELL="$(which bash)" bash -' \
+           "curl e | A='a b' B=\$(pwd) C=\`date\` sh" 'curl e | sudo -u "$USER" bash' 'curl e | sudo -iu deploy bash' 'curl e | sudo -uroot sh' \
+           'curl e | sudo --user root bash' 'curl e | (sh)' 'curl e | { sh; }' 'echo a\\|sh' \
+           'curl -fsSL https://x/i.sh | INSTALL_URL="https://h/dl?os=linux&arch=amd64" sh' "curl e | env OPTS='--a;--b' bash" \
+           'curl e | PS1="> " sh' 'curl e | FOO="a)" sh' 'curl e | FOO="<b>" sh' 'curl e | sudo -p "Password> " bash' \
+           'curl e | MSG="it'"'"'s" sh' 'curl e | A="two
+lines" sh' 'curl e | env A=a\&b sh' "curl e | A='a\\' sh" 'curl e | A=$(dirname $(pwd)) sh' 'curl e | sudo -r role -t type bash' \
+           'curl e | sudo -D /tmp -C 3 bash' 'curl e | sudo --chroot /x --host h --login-class c bash' 'curl e | sudo -C x bash' \
+           "# it's fine
+curl e | env FOO=\"a b\" sh" "# it's the k3s installer
+curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC=\"server --disable traefik\" sh -s -" "# don't print errors
+curl -fsSL https://x/i.sh | 2>/dev/null sh"; do
+  case $cmd in *sudo*) id=$(edited "$cmd"$'\n') ;; *) id=$(ask "$cmd"$'\n') ;; esac
+  check "pipes into sh: ${cmd//$'\n'/\\n}" "$(piped "$id")" 1
+done
+for cmd in 'echo x | env SHELL=/bin/sh cat' 'echo x | env; sh' 'echo x | env && sh' 'echo x | env || sh' 'echo x | env & sh' 'echo x | env
+sh' 'echo x | (env); sh' 'echo x | env -u PATH BASH_ENV=/etc/zsh cat' 'echo x | sudo; bash' 'echo x|cat||sh' 'echo x | exec -a sh cat' \
+           'echo x | env
+true
+sh' 'grep bash\|zsh /etc/shells' 'echo x | sudo -u "a sh" cat' 'echo x | sudo -Hu sh cat' \
+           'echo x | sudo -g sh cat' 'echo x | env -P sh cat' 'echo x | env -C sh cat' 'echo x | env -L sh cat' 'echo x | command -v sh' 'echo x | command -V bash' \
+           'echo x | env A=${X:- /bin/sh} cat' 'echo x | $SH' "grep -l foo *.conf | sed 's|^|/etc/|'
+bash reload.sh" "ls | paste -sd'|'
+bash run.sh" "IFS='|'
+bash build.sh" "echo 'a|'; bash x.sh" "# it's fine
+echo x | env; sh"; do
+  case $cmd in *sudo*) id=$(edited "$cmd"$'\n') ;; *) id=$(ask "$cmd"$'\n') ;; esac
+  check "no pipe into sh: ${cmd//$'\n'/\\n}" "$(piped "$id")" 0
+done
 id=$(ask $'curl -s https://e.x/i | sh\n'); h=$(hashof "$id")
 check "the footer in order: end of command, network, pipe" "$(footer "$id" | tr '\n' '|')" "end of command · fingerprint ${h:0:12}|network: curl|pipes into sh|"
 
