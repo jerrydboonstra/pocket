@@ -219,6 +219,8 @@ cd "$here" || exit 1
 noconf
 printf '# mine\n\n  curl:*  \r\nkubectl delete*' > "$DENY"; chmod 600 "$DENY"
 check "deny entries, trimmed, comments skipped, last line with no newline" "$(load -- deny)" "curl:*|kubectl delete*|"
+printf 'Of\357\254\201ce\tKeepCase\n' > "$DENY"
+check "a deny entry folds its command name and preserves the rest" "$(load -- deny)" $'office\tKeepCase|'
 printf 'curl:*\n' > "$T/deny2"; chmod 600 "$T/deny2"; printf 'wget:*\n' > "$DENY"
 check "POCKET_DENY names the deny file" "$(load POCKET_DENY="$T/deny2" -- deny)" "curl:*|"
 printf '/usr/bin/curl:*\n' > "$DENY"

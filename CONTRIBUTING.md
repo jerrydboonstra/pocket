@@ -2,9 +2,14 @@
 
 Issues and pull requests are welcome.
 
+- **Pick up an issue:** ones marked `help wanted` are open to anyone. Say so on the issue before you start, unless it's already assigned to you.
+- **Want to do it differently?** Say so on the issue first. Once we agree, the issue is updated, so it always shows the current plan. Extra work gets its own issue.
 - Keep a change small: one fix or one idea per pull request.
 - Add no new dependencies. pocket is bash and uses ssh; writing the shortcut also needs python3, and sending with Pushover needs curl. The tests also need python3, curl and git.
+- pocket runs on macOS's own bash 3.2 as well as bash 5.
 - Run the tests before you open a pull request, from the root of this repo: `make test`. To see why one failed, run it alone with `bash tests/<name>.sh`.
+- Add a test for each change in behavior, and see it fail before your change. Paste the failing line in the pull request.
+- **When `main` moves:** before a review, rebase and push with `--force-with-lease`. After a review, merge `main` into your branch instead, so the reviewed commits stay as they are.
 - `tests/test.sh` starts a scratch sshd on your computer, and skips that part where it cannot.
 - To report a bug or suggest something, open an issue and fill in the form.
 - To report a security problem, see [SECURITY.md](SECURITY.md).

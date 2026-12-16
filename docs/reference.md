@@ -66,7 +66,7 @@ The title reads `🚀 321a → Tags v0.1.0 (private).`, and the first line under
 
 **A handoff hands you a command to run yourself.** `pocket ask --handoff`, with the other `ask` options, queues a command that Go never runs: use it for one the never-queue list refuses, or one that asks for a password.
 
-- **On the phone:** its card offers Copy and open terminal, and Skip. Copy reads the command over ssh (`copy <id>`), puts it on the device's clipboard and opens the terminal app (`handoff_app`, Termius by default); you paste and run it there. The copied text ends without a newline, so its last line waits for your Return.
+- **On the phone:** its card offers Copy and open terminal, and Skip. Copy reads the command over ssh (`copy <id>`), puts it on the device's clipboard and opens the terminal app (`handoff_app`, Termius by default); you paste and run it there. The copied text ends without a newline or blank last lines, so its last line waits for your Return.
 - **Folder:** add `--cwd <absolute dir>` to a handoff to store the conditional form below, with spaces and single quotes in the folder quoted safely; without it the text is unchanged. The folder is on the asker's computer: select that computer in your terminal app before pasting. The option needs `--handoff` and a nonempty absolute path without control or hidden characters; the wrapper and command together must fit the 2000-byte limit.
 - **Shell syntax:** a command that carries a folder must be valid bash on its own; zsh-only syntax cannot carry a folder. Pocket checks the original command and its folder wrapper with `bash -n`. Exit 64 means a syntax check or the comment rule below refused the command: nothing was queued, and stderr has one explanatory line. Without a folder, these syntax checks do not apply.
 - **Comments with `--cwd`:** A word-start `#` is refused, even in quotes, because bash and interactive zsh read comments differently. Drop the comment or omit `--cwd`. A `#` inside a word, such as `a#b`, `$#`, `${#x}` or a URL fragment, is allowed.
@@ -127,14 +127,16 @@ Every verb that reads or writes queue entries, plus `on`, `off` and `shortcut`, 
 pocket refuses some commands even if you would approve them, both when they are queued and again before they run:
 
 - a forced `git push`, or a push that deletes `main` or `master` (a `--prune` push counts when it names no branch or has `--all`);
-- a git alias, a remote's push refspec or its mirror mode set by `git -c`, `--config-env`, `git config` or `GIT_CONFIG_*`, any of which can turn a command into a forced push; `git send-pack` counts as a push;
+- a git alias, a remote's push refspec or its mirror mode set by `git -c`, `--config-env`, `git config` or `GIT_CONFIG_*`, whatever the value (reading such a key and any `GIT_CONFIG_PARAMETERS` are refused too), since any of them can turn a command into a forced push; `git send-pack` counts as a push;
 - a push with a `{a,b}` word over 300 characters, which is too long to check;
 - a recursive `rm` outside the scratch folders (a path with `*`, `?` or `[` counts as outside);
 - `sudo`;
 - a command that stops for a typed password: `security unlock-keychain` (even with `-p`, which would store the password), `passwd`, `su`, and `ssh-add` loading keys with no key file. `ssh-add -d`, `-l`, `-L` and `-D` are queued, and so is a named key file, even one with a passphrase; lock and unlock flags (`-x` and `-X`, including clusters such as `-dx`) are refused, with or without a key file;
-- anything naming `~/.claude` (Claude Code's own settings folder), including a relative `.claude`, `~+/.claude` or `~<user>/.claude`: a run starts in your home folder, so a project's own `.claude` folder is refused too;
+- anything naming `~/.claude` (Claude Code's own settings folder), including `.claude`, `../.claude`, `~+/.claude` or `~<user>/.claude`: a run starts in your home folder, so a project's `.claude` named that way is refused too, though `docs/.claude` is queued;
 - `op` (the 1Password CLI), which asks for approval at the computer;
 - `rm -rf /` or your home folder, `mkfs`, `diskutil` erase commands, `dd if=`, and `chmod -R 777 /`.
+
+A command continued over several lines is read both joined and line by line, and is refused if either reading is.
 
 Add your own in `~/.config/pocket/deny`, one entry a line. An entry with no wildcard must match a command exactly. A trailing `*` matches any command whose text starts with what comes before it, and `:*` is the same written as Claude Code writes it: `curl:*` and `curl*` both refuse `curl` and `curlie`, while `curl *` refuses `curl` with arguments only. Command names are compared in lower case, yours included, since a Mac's disk finds `/bin/rm` for `RM`.
 

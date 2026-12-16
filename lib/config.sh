@@ -22,6 +22,15 @@ _pocket_bad() { printf 'pocket: bad config: %s\n' "$(printf '%s' "$1" | tr -d '[
 _pocket_trim_left() { local s=$1; printf '%s' "${s#"${s%%[![:blank:]]*}"}"; }
 _pocket_trim_right() { local s=$1; printf '%s' "${s%"${s##*[![:blank:]]}"}"; }
 
+# Use the same fold for command names in the deny file and in the command text.
+# Fold ASCII case, long s, sharp s, the Kelvin sign and the ligatures U+FB00 through U+FB06.
+fold_case() {  # reads stdin and writes the folded text, matching UTF-8 bytes
+  LC_ALL=C sed -e 'y/ABCDEFGHIJKLMNOPQRSTUVWXYZ/abcdefghijklmnopqrstuvwxyz/' \
+    -e $'s/\xc5\xbf/s/g' -e $'s/\xc3\x9f/ss/g' -e $'s/\xe1\xba\x9e/ss/g' -e $'s/\xe2\x84\xaa/k/g' \
+    -e $'s/\xef\xac\x80/ff/g' -e $'s/\xef\xac\x81/fi/g' -e $'s/\xef\xac\x82/fl/g' -e $'s/\xef\xac\x83/ffi/g' \
+    -e $'s/\xef\xac\x84/ffl/g' -e $'s/\xef\xac[\x85\x86]/st/g'
+}
+
 # _pocket_file_ok <path>: 0 the file is there and may be read; 1 there is no such file; 2 it is refused (reason printed).
 # As sshd checks authorized_keys: owned by the running user, not writable by group or others.
 _pocket_file_ok() {
@@ -132,7 +141,7 @@ _pocket_check_values() {
 
 # Extra never-queue entries, one per line, in the built-in list's syntax. A missing file adds none.
 _pocket_read_deny() {  # path
-  local f=$1 line first n=0 rc
+  local f=$1 line first folded n=0 rc
   cfg_deny=()
   _pocket_file_ok "$f"; rc=$?
   [ $rc -eq 1 ] && return 0
@@ -144,9 +153,8 @@ _pocket_read_deny() {  # path
     # pocket compares a command by its name without the folder, so an entry whose first word has one would never match
     first=${line%%[[:blank:]]*}
     case $first in */*) _pocket_bad "$f line $n: the first word must be a command name, not a path"; return 2 ;; esac
-    # and it is kept in lower case: pocket compares command words in lower case, as a Mac's disk finds them (fold_case)
-    case $first in *[[:upper:]]*) first=$(printf '%s' "$first" | LC_ALL=C tr '[:upper:]' '[:lower:]') ;; esac
-    cfg_deny+=("$first${line:${#first}}")
+    folded=$(printf '%s' "$first" | fold_case) || { _pocket_bad "$f line $n: cannot normalize the command name"; return 2; }
+    cfg_deny+=("$folded${line:${#first}}")
   done < "$f"
   return 0
 }

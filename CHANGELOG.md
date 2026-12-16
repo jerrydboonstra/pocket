@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.0.1 (2026-12-15)
+
+**Your shortcuts:** nothing to do.
+
+### Approving from the phone
+
+- pocket refuses more commands that could read differently from what they do: more kinds of blank or invisible characters, and refused commands split over several lines or typed in capitals.
+- The list of commands pocket never runs now also covers git settings that can turn a command into a forced push, `git send-pack`, and more ways to name Claude Code's settings folder. A project's own `.claude` named from your home folder is refused too.
+- A recursive `rm` in a scratch folder is refused when its path has a `*`, `?` or `[`. Name the folder instead.
+- An approved command runs with your usual file permissions and language settings, not pocket's own stricter ones.
+- A command that finishes just as it reaches the run limit keeps its own exit code, instead of being reported as stopped.
+- `pocket result`, and the result after Go, drop control characters from a command's output, as Full command already did.
+- When a tap is refused, the phone shows one plain sentence, without a list of pocket's verbs.
+
+### Hand-offs
+
+- A copied hand-off no longer ends with a newline or blank lines, so pasting it into a terminal waits for your Return.
+
+### Setup
+
+- `pocket key add` refuses to install a key when pocket's own path holds a space or another character the login shell could misread. Before, it wrote a key line that could not work.
+
+### Docs
+
+- docs/reference.md says what the hash sent with Go checks: the text the shortcut read when it opened. Read the command in Full command before you tap Go.
+- CONTRIBUTING.md says how to pick up an issue, suggest another way, and keep a branch up to date.
+
 ## 1.0.0 (2026-12-14)
 
 **Your shortcuts:** nothing to do.
