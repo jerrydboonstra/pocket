@@ -364,7 +364,7 @@ check "over ssh, shortcut make exits 2" "$?" 2
 check "over ssh, shortcut make gets the ten verbs" "$(grep -c -x -F "$SSH_LIST" "$T/out")" 1
 env -i HOME="$H" PATH="$T/ok:$T/tools" POCKET_LIB="$lib" POCKET_CONFIG="$T/config" "$pocket" >"$T/out" 2>&1
 check "locally with no args, exit 2" "$?" 2
-check "locally with no args, shortcut is listed" "$(grep -c -x -F 'verbs: on off state ask withdraw show result key shortcut where push version' "$T/out")" 1
+check "locally with no args, shortcut is listed" "$(grep -c -x -F 'verbs: on off state ask withdraw show result log key shortcut where push version' "$T/out")" 1
 check "shortcut alone is refused" "$(make ok shortcut)" 2
 check "shortcut with another word is refused" "$(make ok shortcut send)" 2
 check "shortcut make takes no other argument" "$(make ok shortcut make now)" 2

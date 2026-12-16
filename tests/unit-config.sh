@@ -243,7 +243,7 @@ for v in ask result key shortcut ls ""; do
   check "over ssh, '$v' lists the nine verbs" "$(grep -c -x -F "$SSH_LIST" "$T/out")" 1
 done
 check "locally, an unknown verb exits 2" "$(run_local run)" 2
-check "locally, the list is today's seven, key, shortcut, where, push and version" "$(grep -c -x -F 'verbs: on off state ask withdraw show result key shortcut where push version' "$T/out")" 1
+check "locally, the list is today's seven, log, key, shortcut, where, push and version" "$(grep -c -x -F 'verbs: on off state ask withdraw show result log key shortcut where push version' "$T/out")" 1
 conf 'run_limit=abc\n'
 for v in on off state show card full hash text run skip copy; do
   check "over ssh, a bad config refuses $v" "$(run_ssh "$v"):$(grep -c 'bad config' "$T/out")" "2:1"
