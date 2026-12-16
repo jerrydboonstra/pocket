@@ -55,6 +55,14 @@ If pocket was cut short and the run's start plus its run limit and grace period 
 
 **The phone's card shows 60 characters of each line.** The card is two lines, `--does` then `--why` (or `--why` then what Go and Skip do), each cut at 60 characters, so Go, Skip and Full command fit on one iPhone screen. Over that, `ask` still queues and says on stderr which line the card cuts. Full command and `pocket show` have both whole.
 
+**Full command (`full <id>`) adds pocket's own lines around the command; `pocket show` and the card don't.** They state what pocket found and never call a command safe or risky.
+
+- **Above the command,** right under the asker's words: its lines and bytes, such as `3 lines · 214 bytes`. Each newline ends a line, text after the last newline is one more, and blank lines at the end count.
+- **Under it:** `end of command · fingerprint` and the first 12 characters of the hash `pocket show` prints, so you can match the phone with the Mac.
+- **Then, only when there is something to say:** `network:` and the network commands the text names, from `curl`, `wget`, `ssh`, `scp`, `sftp`, `rsync`, `nc`, `ncat`, `socat`, `telnet` and `ftp` (a word matches when it is the name or ends in `/name`), and `pipes into sh` when a `|` or `|&` leads to `sh`, `bash` or `zsh`, also after `sudo`, `env` or with a path.
+- **Words are matched, not parsed.** A name inside quotes or after `=` counts too, and capitals count as the disk reads them: a Mac runs `CURL` as `curl`. A script, `bash -c`, `eval` or `bash <(curl …)` can hide what it runs, and the footer can't see into it.
+- **Text that imitates these lines** comes after the real counts line and before the real footer, and the counts cover it. If what you read doesn't add up to the count above the command, read it again. The count is of the text's lines, not the rows a long line wraps into on the phone.
+
 ```bash
 pocket ask --item release-tackroom --who mac:build-bot --label 321a \
   --why "release tackroom 0.1.0" --does "Tags v0.1.0 (private)." --mark release <<'CMD'
