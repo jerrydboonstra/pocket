@@ -4,7 +4,7 @@
 
 ## Verbs
 
-- **From a shell:** `on`, `off`, `state`, `ask`, `withdraw`, `show`, `result`, `key`, `shortcut`, `where`, `push`, `version` (or `--version`).
+- **From a shell:** `on`, `off`, `state`, `ask`, `withdraw`, `show`, `result` (with `--wait`), `key`, `shortcut`, `where`, `push`, `version` (or `--version`).
 - **From the device, over ssh:** `on`, `off`, `state`, `show`, `card`, `full`, `hash`, `text`, `run`, `skip`, `copy`.
 
 Both lists are closed: anything else exits 2 and prints the list. A shell cannot run or skip its own entry. That stops accidents; it is no wall against a hostile program on the same computer, which could run the command itself.
@@ -44,6 +44,23 @@ printf 'date\n' | pocket ask --item release-check --who linux:build-bot \
 - **`pocket result <id>` statuses:** `pending` (no tap yet), `running`, `done` (exit 0), `failed` (another exit, or stopped at the run limit), `expired` (4 hours, no tap), `skipped`, `refused` (on the never-queue list at the tap), `withdrawn`, `superseded` and `handed` (copied to the clipboard, still copyable until withdrawn; its `What:` line reads "handed off"). After a run the status is followed by the exit code and the output.
 
 If pocket was cut short and the run's start plus its run limit and grace period has passed, `result` says "pocket was stopped before this run ended; whether the command finished is not known: check by hand". The status stays `running`; pocket changes no output or exit code and runs nothing again.
+
+**Waiting for a result.** `pocket result <id> --wait [seconds]` checks about once a second until the entry has finished, then prints what `result` prints and exits with a code a script can use. With a number, it gives up after that many seconds; without one, it waits until the entry finishes. The number comes after the id, because an id can be all digits. It is a whole number above zero with no leading zero, 999999999 at most; anything else exits 2.
+
+| The entry | Exit code |
+|---|---|
+| `done` or `failed` | the command's own |
+| `skipped`, `expired`, `refused`, `withdrawn` or `superseded` | 125 |
+| `handed` (a copied handoff) | 125: pocket never learns how it went |
+| still `running`, but cut short | 125 |
+| not finished when the wait gives up | 124 |
+| a status pocket doesn't know | 125 |
+| gone during the wait, or no such entry | 2, with the sentence a tap would show |
+
+- **What ends a wait with no number:** a pending entry expires 4 hours after it was queued, and a run finishes, or counts as cut short, once its start plus the run limit and grace period has passed. So a wait with no number ends too, unless the entry's record was edited by hand into something pocket can't read: a `created` time or a `.started` line that isn't pocket's own. Then `result` can't tell either, and the wait goes on until it is stopped; give it a number if that matters.
+- **A run cut short:** once that time has passed, the wait gives the run 3 more seconds in case it is writing its result, looks once more, then prints the message above and exits 125. It changes no status and runs nothing again. Those 3 seconds can take a wait up to 3 seconds past its number.
+- **The codes can overlap:** a command can exit 124 or 125 itself, and a run stopped at the run limit is recorded as 124. Read the `status` line, and for a run the `Do:` line, to tell them apart.
+- **It changes nothing:** a wait writes nothing but what every read does: a pending entry past its 4 hours is marked `expired`.
 
 **Say what you are approving.** Three optional `ask` options shape the notification and the card:
 

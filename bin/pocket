@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # pocket: an "I'm on my phone" flag, a run queue you approve from your phone, and the one door the device's ssh key opens.
-# From a shell, sessions use `pocket on|off|state|ask|withdraw|show|result|key|shortcut|where|push|version`. Run by sshd as the forced command of the device
+# From a shell, sessions use `pocket on|off|state|ask|withdraw|show|result [--wait]|key|shortcut|where|push|version`. Run by sshd as the forced command of the device
 # key, it reads $SSH_ORIGINAL_COMMAND instead and allows only `on|off|state|show|card|full|hash|text|run|skip|copy`. The verb lists
 # are closed: anything else exits 2 with the list. Input never reaches a shell: the verb is matched against fixed words,
 # ids and hashes must match a strict pattern, and a queued command's text never comes in over ssh: it sits in a file on
@@ -1556,6 +1556,47 @@ print_result() {
 }
 verb_result() { need_id "$1"; entry_exists "$1"; quiet_pipe print_result "$1"; }
 
+# Whether an entry has finished: the one place that decides it. Prints the exit code a wait ends with and returns 0 once
+# it has, returns 1 while it can still change, and 2 when the entry is gone. done and failed end with the command's own
+# code (124 for a run stopped at the limit, as recorded); every other end, a copied handoff (pocket never learns how it
+# went) and a status pocket doesn't know end with 125. A run still marked running past its start + limit + grace was cut
+# short: it never ends by itself, so it counts as finished, with 125. An empty status is one being rewritten, not an end. Reading a stale pending entry marks it expired
+# (status_of), as every read does; nothing else is written.
+WAIT_SETTLE=3          # seconds a wait gives a run past its end to write its result before it calls it cut short
+finished_code() {  # id
+  local st rc
+  [ -f "$RUN_DIR/$1.cmd" ] && [ -f "$RUN_DIR/$1.meta" ] || return 2
+  st=$(status_of "$1")
+  case $st in
+    missing) return 2 ;;
+    pending|'') return 1 ;;   # empty: a status being rewritten (echo > truncates first), as handled_tap reads it
+    running) run_past_end "$1" || return 1; echo 125 ;;
+    done|failed)
+      rc=$(cat "$RUN_DIR/$1.rc" 2>/dev/null)
+      if [[ $rc =~ ^[0-9]{1,3}$ ]] && [ "$((10#$rc))" -le 255 ]; then echo "$((10#$rc))"; else echo 125; fi ;;
+    *) echo 125 ;;
+  esac
+}
+# result <id> --wait [seconds]: checks about once a second until the entry has finished, then prints what result prints
+# and exits with finished_code's code. With seconds, it gives up after that long: the result as it stands, exit 124.
+verb_result_wait() {  # id [seconds]
+  local id=$1 deadline='' code fin settled=no
+  need_id "$id"; entry_exists "$id"
+  if [ $# -ge 2 ]; then deadline=$(( $(date +%s) + 10#$2 )); fi
+  while :; do
+    code=$(finished_code "$id"); fin=$?
+    case $fin in
+      2) refuse_tap "$NO_ENTRY" ;;
+      0) # a run just past its end may be writing its result: give it a few seconds, once, then look again
+         if [ "$settled" = no ] && [ "$(status_of "$id")" = running ]; then settled=yes; sleep "$WAIT_SETTLE"; continue; fi
+         quiet_pipe print_result "$id"; exit "$code" ;;
+    esac
+    # -gt: the clock counts whole seconds, so -ge could give up up to a second early
+    if [ -n "$deadline" ] && [ "$(date +%s)" -gt "$deadline" ]; then quiet_pipe print_result "$id"; exit 124; fi
+    sleep 1
+  done
+}
+
 # ---- key add: let one device public key into authorized_keys as ONE forced-command line:
 #   restrict,command="<home>/.local/bin/pocket --door" ssh-ed25519 ...
 # so the device can run only pocket's verbs. The device makes its own key (the Shortcuts action "Run Script Over SSH"
@@ -1876,7 +1917,13 @@ esac
 case $verb in
   on|off|state|where) [ $# -eq 0 ] || refuse "$verb takes no arguments"; "verb_$verb" ;;
   show|card|full|hash|text|skip|copy) [ $# -eq 1 ] || refuse "$verb takes one id"; "verb_$verb" "$1" ;;
-  result)       [ $# -eq 1 ] || refuse "result takes one id"; verb_result "$1" ;;
+  result)       case $# in
+                  1) verb_result "$1" ;;
+                  2|3) [ "$2" = --wait ] || refuse "result takes an id, then --wait [seconds]"
+                       [ $# -eq 2 ] || [[ $3 =~ ^[1-9][0-9]{0,8}$ ]] || refuse "result --wait takes a whole number of seconds above zero"
+                       verb_result_wait "$1" "${@:3}" ;;
+                  *) refuse "result takes an id, then --wait [seconds]" ;;
+                esac ;;
   run)          [ $# -eq 2 ] || refuse "run takes an id and a hash"; verb_run "$1" "$2" ;;
   ask)          verb_ask "$@" ;;
   push)         verb_push "$@" ;;
