@@ -690,7 +690,8 @@ check "and says once on stderr to add --does" "$(grep -c 'no --does, so the push
 full=$(tap "full $d")
 check "full line 1 is the whole action" "$(sed -n 1p <<<"$full")" "card why"
 check "full names who asked and on what" "$(grep -c -x 'from test:asker on card-item' <<<"$full")" 1
-check "full ends with the whole command" "$(printf '%s' "$full" | tail -n 1)" "$long"
+check "full ends with the whole command, then its footer" "$(printf '%s' "$full" | tail -n 2 | head -1)" "$long"
+check "the footer is pocket's own last line" "$(printf '%s' "$full" | tail -n 1 | grep -c -E '^end of command · fingerprint [0-9a-f]{12}$')" 1
 check "full holds no 64-hex string" "$(grep -c -E '[0-9a-f]{64}' <<<"$full")" 0
 check "full of a long why has it whole" "$(tap "full $(echo x | "$pocket" ask --item x --who test:asker --why "${w59}vz" 2>/dev/null)" | sed -n 1p)" "${w59}vz"
 check "hash is the hash show and run use" "$(tap "hash $lid")" "$(hashof "$lid")"

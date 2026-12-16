@@ -170,11 +170,14 @@ for folder in "$T/plain" "$T/space dir" "$T/quote'dir" "$T/hash # folder" "$T/"'
   if [ "$rc" = 0 ]; then
     stored=$(cat "$T/state/run/$c.cmd")
     full=$(tap "full $c")
+    f=$T/state/run/$c.cmd; lines=$(tr -cd '\n' < "$f" | wc -c | tr -d ' '); [ -z "$(tail -c 1 "$f" | tr -d '\n')" ] || lines=$((lines + 1))
     check "cwd '$folder': Full shows the whole card and stored command" "$full" "testing
 Waiting: Copy puts it on your clipboard · Skip drops it
 from test:asker on run-item
 
-$stored"
+$lines lines · $(wc -c < "$f" | tr -d ' ') bytes
+$stored
+end of command · fingerprint $({ shasum -a 256 2>/dev/null || sha256sum; } < "$f" | cut -c1-12)"
     copied=$(tap "copy $c")
     check "cwd '$folder': Copy matches stored command" "$copied" "$stored"
     check "cwd '$folder': Copy ends at the closing fi, with no newline" "$(tap "copy $c" | tail -c 3 | od -An -c | tr -d ' ')" '\nfi'
