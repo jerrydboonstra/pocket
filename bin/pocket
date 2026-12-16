@@ -178,11 +178,11 @@ withdrawn_text() { local v; v=$(cat -- "$RUN_DIR/$1.withdrawn"); ! hidden_chars 
 # Unicode that changes what a screen shows, or shows as nothing: C1 controls (U+0080-009F), soft hyphen (U+00AD),
 # zero-width and bidi marks (U+200B-200F, U+061C), line and paragraph separators and bidi overrides (U+2028-202E), word
 # joiner, bidi isolates and the deprecated format controls (U+2060-206F), the byte order mark (U+FEFF), the Hangul
-# fillers (U+115F, U+1160, U+3164, U+FFA0), the tag characters and the rest of plane 14 (U+E0000-E0FFF, its variation
-# selectors among them), and Unicode's other default-ignorable code points: the combining grapheme joiner (U+034F), the
-# Khmer inherent vowels (U+17B4, U+17B5), the Mongolian selectors and vowel separator (U+180B-180F), the variation
-# selectors U+FE00-FE0D, U+FFF0-FFF8 and the interlinear annotation marks (U+FFF9-FFFB), the shorthand format controls
-# (U+1BCA0-1BCA3) and the musical formatting controls (U+1D173-1D17A). U+FE0E and U+FE0F, which pick text or emoji
+# fillers (U+115F, U+1160, U+3164, U+FFA0), the tag characters and the rest of U+E0000-E0FFF (its variation selectors
+# among them), the interlinear annotation marks (U+FFF9-FFFB), and Unicode's other default-ignorable code points: the
+# combining grapheme joiner (U+034F), the Khmer inherent vowels (U+17B4, U+17B5), the Mongolian selectors and vowel
+# separator (U+180B-180F), the variation selectors U+FE00-FE0D, the unassigned U+FFF0-FFF8, the shorthand format
+# controls (U+1BCA0-1BCA3) and the musical formatting controls (U+1D173-1D17A). U+FE0E and U+FE0F, which pick text or emoji
 # style in everyday emoji such as a warning sign, are allowed. Also the spaces that draw as a blank but are not one to
 # the blank-line check or to bash, so a line of them looks empty while the next line runs: no-break and narrow no-break
 # space (U+00A0, U+202F), the Ogham, typographic, math and ideographic spaces (U+1680, U+2000-200A, U+205F, U+3000) and
@@ -394,7 +394,8 @@ text_problem() {  # reads the text on stdin; prints the reason and returns 0 whe
   return 1
 }
 blank_run_problem() {  # same, for runs of blank lines
-  awk 'BEGIN{n=0} /^[ \t]*$/ {n++; if (n>5) bad=1; next} {n=0} END{exit bad?0:1}' && { echo "the command text has more than 5 blank lines in a row"; return 0; }
+  # U+FE0E and U+FE0F are allowed (hidden_chars) and draw as nothing alone, so they count as blank here
+  LC_ALL=C awk 'BEGIN{n=0} {l=$0; gsub(/\357\270\216|\357\270\217/,"",l)} l ~ /^[ \t]*$/ {n++; if (n>5) bad=1; next} {n=0} END{exit bad?0:1}' && { echo "the command text has more than 5 blank lines in a row"; return 0; }
   return 1
 }
 
@@ -576,6 +577,8 @@ deny_push() {
 # A git config key set for one command can turn a push into a forced one, or any word into push: an alias, a remote's
 # push refspec (+ forces) or its mirror mode. Such a key given with -c, --config-env, git config or GIT_CONFIG_KEY_<n>
 # is refused, whatever its value; GIT_CONFIG_PARAMETERS is refused whole. Keys are compared in lower case, as git does.
+# debt: config that names a file (include.path, includeIf.*.path, GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM) can carry the same keys and is
+# not read; every git config word that looks like such a key is refused, a value or a --file path included. Upgrade: parse git config's arguments.
 GIT_CONFIG_REASON="git alias or push config"
 git_config_key() {  # a key, or key=value; 0 when it is one of those
   local k
@@ -585,7 +588,7 @@ git_config_key() {  # a key, or key=value; 0 when it is one of those
 }
 
 deny_command() {  # words of one simple command (from its command word, folded); prints the reason and returns 0 when refused
-  local cmd=${1##*/} a hit recursive=no ends=no npaths=0 outside=no
+  local cmd=${1##*/} a hit recursive=no ends=no renames=no npaths=0 outside=no
   shift
   hit=$(deny_global "$cmd${*:+ $*}") && { echo "global deny list: $hit"; return 0; }
   case $cmd in
@@ -605,6 +608,18 @@ deny_command() {  # words of one simple command (from its command word, folded);
                 for a in "$@"; do
                   case $a in -*) ;; *) git_config_key "$a" && { echo "$GIT_CONFIG_REASON"; return 0; } ;; esac
                 done
+                # renaming a section to alias or remote.<name> makes its keys alias.* or remote.*.push; git takes any
+                # prefix of --rename-section from --ren on (--rem is --remove-section), the subcommand spelling in full only
+                renames=no
+                for a in "$@"; do
+                  case $a in rename-section) renames=yes ;; --ren*) [[ --rename-section == "$a"* ]] && renames=yes ;; esac
+                done
+                if [ $renames = yes ]; then
+                  for a in "$@"; do
+                    a=$(printf '%s' "$a" | tr '[:upper:]' '[:lower:]')
+                    case $a in alias|remote|remote.*) echo "$GIT_CONFIG_REASON"; return 0 ;; esac
+                  done
+                fi
                 return 1 ;;
         *) return 1 ;;
       esac
@@ -677,16 +692,6 @@ expand_braces() {  # text; prints it with every word that holds a {a,b} group re
   done <<< "$1"
 }
 
-# A Mac's disk ignores case when bash looks a command up, so RM runs /bin/rm. It folds a few other letters to plain ones
-# too: long s (U+017F) to s, sharp s (U+00DF, U+1E9E) to ss, the Kelvin sign (U+212A) to k and the ligatures U+FB00-FB06
-# to ff, fi, fl, ffi, ffl and st, so a long-s diskutil runs diskutil. Command words are compared folded the same way.
-fold_case() {  # prints stdin with A-Z in lower case and those letters spelled out, matched on the UTF-8 bytes
-  LC_ALL=C sed -e 'y/ABCDEFGHIJKLMNOPQRSTUVWXYZ/abcdefghijklmnopqrstuvwxyz/' \
-    -e $'s/\xc5\xbf/s/g' -e $'s/\xc3\x9f/ss/g' -e $'s/\xe1\xba\x9e/ss/g' -e $'s/\xe2\x84\xaa/k/g' \
-    -e $'s/\xef\xac\x80/ff/g' -e $'s/\xef\xac\x81/fi/g' -e $'s/\xef\xac\x82/fl/g' -e $'s/\xef\xac\x83/ffi/g' \
-    -e $'s/\xef\xac\x84/ffl/g' -e $'s/\xef\xac[\x85\x86]/st/g'
-}
-
 deny_file_word() {  # a command word; 0 when a deny file entry's first word starts it
   local p first
   for p in ${cfg_deny[@]+"${cfg_deny[@]}"}; do
@@ -701,13 +706,32 @@ deny_file_word() {  # a command word; 0 when a deny file entry's first word star
 # bash does not continue a comment or a quoted heredoc's lines, its end line included (<<'E\' ends at a line E\), so
 # joining one would glue the next command's first word to it and hide it. Neither is worked out: the lines are always
 # checked both ways, which can only refuse more.
-# debt: a prune push whose branch is on a continued line is refused (its first line alone names no branch)
+# debt: each line is also judged alone, so a command that is only refused without its continued lines is refused: a prune
+# push whose branch is on the next line, or rm -r or ssh-add with their argument there
 join_lines() {  # text; prints it with its continued lines joined
   local line tail
   while IFS= read -r line || [ -n "$line" ]; do
     tail=${line##*[!\\]}
     if [ $((${#tail} % 2)) -eq 1 ]; then printf '%s' "${line%\\}"; else printf '%s\n' "$line"; fi
   done <<< "$1"
+}
+
+# The line after one that bash does not continue starts a command of its own, which may be continued itself; the two
+# readings above glue its first word on or split it. So each later line of a continued run is also joined from there on.
+# debt: quadratic in the length of a run: 500 lines of "a \", about the most that fits, take 13 s, and 200 lines of
+# "git \" under a comment take over 50 s, as each checked word starts a subshell; bound the run if a real command gets long
+join_tails() {  # text; prints every continued run again from its second line, from its third, and so on
+  local line tail part i
+  local -a run=()
+  while IFS= read -r line || [ -n "$line" ]; do
+    tail=${line##*[!\\]}
+    if [ $((${#tail} % 2)) -eq 1 ]; then run+=("${line%\\}"); continue; fi
+    run+=("$line"); part=
+    for ((i = ${#run[@]} - 1; i > 0; i--)); do part=${run[i]}$part; printf '%s\n' "$part"; done
+    run=()
+  done <<< "$1"
+  part=
+  for ((i = ${#run[@]} - 1; i > 0; i--)); do part=${run[i]}$part; printf '%s\n' "$part"; done
 }
 
 deny_problem() {  # reads the text on stdin; prints the reason and returns 0 when it is on the never-queue list
@@ -717,15 +741,19 @@ deny_problem() {  # reads the text on stdin; prints the reason and returns 0 whe
   whole=$(cat; printf x); whole=${whole%x}
   t=$(join_lines "$whole")   # first, so every check below sees the lines bash would run
   t=$t$'\n'$whole
+  # bash does not continue a comment or a quoted heredoc's line; a text with neither mark skips the extra reading
+  [[ $whole != *'#'* && $t != *'<<'* ]] || t=$t$'\n'$(join_tails "$whole")
   s=$t
   for c in "'" '"' '\'; do s=${s//"$c"/}; done
   home_re=${HOME//./\\.}
   # .claude as a path component: a run starts in the home folder, so a relative .claude, ./.claude or x/../.claude is
   # ~/.claude too, and so is ~+/.claude or ~<user>/.claude. A project's own .claude folder is refused with it.
-  local claude_re="(^|[[:space:];&|(){}=:<>,\`!]|/\\.\\./|~[A-Za-z0-9._+-]*/|\\\$HOME/|\\\$\\{HOME\\}/|$home_re/)(\\.\\.?/)*"
+  # debt: matches the spelling, not the file: a glob (.cl*), a brace word, $PWD/.claude, a command substitution or ${HOME:-} before it, /proc/self/cwd and .CLAUDE (a case-blind disk) still name it; the upgrade is to resolve the word.
+  local claude_re="(^|[[:space:];&|(){}=:<>,\`!]|/\\.\\./+|~[A-Za-z0-9._+-]*/+|\\\$HOME/+|\\\$\\{HOME\\}/+|$home_re/+)(\\.\\.?/+)*"
   claude_re+="\\.claude([^A-Za-z0-9._-]|\$)"
   if [[ $t =~ $claude_re || $s =~ $claude_re ]]; then echo "~/.claude"; return 0; fi
-  if [[ $s =~ $git_re && $s =~ $push_re ]] && long_brace_word "$s"; then
+  low=$(printf '%sx' "$s" | fold_case) || { echo "cannot normalize command words"; return 0; }
+  if [[ ${low%x} =~ $git_re && $s =~ $push_re ]] && long_brace_word "$s"; then
     echo "brace word over $BRACE_CUTOFF characters in a push: too long to check"; return 0
   fi
   # checked as written and again without redirections, so the second reading can only refuse more
@@ -735,7 +763,8 @@ deny_problem() {  # reads the text on stdin; prints the reason and returns 0 whe
   s=${s//'$('/$'\n'}
   for c in '|' ';' '&' '(' ')' '{' '}' '`' '!'; do s=${s//"$c"/$'\n'}; done
   for c in '<' '>'; do s=${s//"$c"/ }; done
-  low=$(printf '%sx' "$s" | fold_case); low=${low%x}   # the same lines and words, folded: lw[j] is w[j] as the disk reads it
+  low=$(printf '%sx' "$s" | fold_case) || { echo "cannot normalize command words"; return 0; }
+  low=${low%x}   # the same lines and words, folded: lw[j] is w[j] as the disk reads it
   while IFS= read -r seg && IFS= read -r lseg <&3; do
     read -ra w <<< "$seg"
     read -ra lw <<< "$lseg"
@@ -1300,9 +1329,10 @@ verb_copy() {
   reason=$(printf '%s' "$text" | text_problem) && refuse_tap "$reason"
   reason=$(printf '%s' "$text" | blank_run_problem) && refuse_tap "$reason"
   if printf '%s' "$text" | holds_secret; then refuse_tap "the command text looks like it holds a secret"; fi
-  # The clipboard gets the text without its trailing newlines (--cwd's closing fi has one): pasted into a shell without
-  # bracketed paste, a last newline would run the command before it could be read. You press Return yourself.
-  while [[ $text == *$'\n' ]]; do text=${text%$'\n'}; done
+  # The clipboard gets the text without its trailing newlines (--cwd's closing fi has one) or blank last lines: pasted
+  # into a shell without bracketed paste, a newline after the last command would run it before it could be read.
+  local blank_last=$'\n''[[:blank:]]*$'
+  while [[ $text =~ $blank_last ]]; do text=${text%$'\n'*}; done
   if [ "$st" = handed ]; then
     # No lock or status write: preserve the first copy time and never restore a withdrawn entry.
     [ "$(status_of "$1")" = handed ] || refuse_handled "$1"
@@ -1388,10 +1418,6 @@ verb_run() {
     cat >&7 || : > "$work/cut"
     exec cat 7>&- ) > /dev/null 2>&1 &
   writer=$!
-  # How the run ended is one claim on $work/ended, made with noclobber (an exclusive create, as take_lock): "exited" by
-  # the command's own shell the moment the command ends, "limit" by the watchdog before it stops anything. The first
-  # wins, so a command that ends on its own just before the limit keeps its exit code, and one the watchdog reached is
-  # reported stopped whatever code it then exits with (a TERM it traps included).
   ( exec 7>&- 8<&-
     cd "$HOME" || exit 1
     export PATH="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$HOME/.local/bin"   # last: nothing that resolves today changes; tools you installed there are found
@@ -1400,20 +1426,23 @@ verb_run() {
     umask "$CALLER_UMASK"
     if [ -n "$CALLER_LC_ALL_SET" ]; then export LC_ALL=$CALLER_LC_ALL; else unset LC_ALL; fi
     unset SSH_ORIGINAL_COMMAND SSH_CONNECTION SSH_CLIENT SSH_TTY
-    trap : TERM                                     # waits out the watchdog's TERM; the command gets the default action
-    "$script_bash" -c "$text"; rc=$?                # the bytes in memory, hashed above; stdin is empty so no command can eat a later line
-    set -C; { echo exited > "$work/ended"; } 2>/dev/null
-    exit "$rc" ) < /dev/null > "$work/pipe" 2>&1 &
+    exec "$script_bash" -c "$text" ) < /dev/null > "$work/pipe" 2>&1 &   # the bytes in memory, hashed above; stdin is empty so no command can eat a later line
   pid=$!
   set +m
   echo "$pid" > "$RUN_DIR/$id.pgid"
+  # At the limit the watchdog stands down only for a command that has already ended: gone, or a zombie that pocket has
+  # not yet waited for (it was busy or held), so such a command keeps its own exit code. Anything else is marked and
+  # stopped, a `ps` that says nothing included.
   ( exec 7>&- 8<&-
-    sleep "$LIMIT"; set -C; { echo limit > "$work/ended"; } 2>/dev/null || exit 0
-    kill -TERM -- "-$pid" 2>/dev/null; sleep "$GRACE"; kill -KILL -- "-$pid" 2>/dev/null ) 2>/dev/null &
+    sleep "$LIMIT"; kill -0 "$pid" 2>/dev/null || exit 0
+    case $(ps -o stat= -p "$pid" 2>/dev/null) in
+      Z*) exit 0 ;;
+      '') kill -0 "$pid" 2>/dev/null || exit 0 ;;   # reaped between the two looks
+    esac
+    : > "$work/timedout"; kill -TERM -- "-$pid" 2>/dev/null; sleep "$GRACE"; kill -KILL -- "-$pid" 2>/dev/null ) 2>/dev/null &
   watchdog=$!
   disown "$watchdog" 2>/dev/null
   { wait "$pid"; rc=$?; } 2>/dev/null           # the shell reports a killed job on stderr; a timeout is not an error here
-  ( set -C; echo exited > "$work/ended" ) 2>/dev/null   # a shell that never claimed (killed, or its parent killed) ends the race here
   pkill -P "$watchdog" 2>/dev/null; kill "$watchdog" 2>/dev/null
   kill -KILL -- "-$pid" 2>/dev/null                 # anything the command left behind
   # The writer ends by itself at end of file. A process that left the command's group may still hold the pipe, so give
@@ -1421,7 +1450,7 @@ verb_run() {
   for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$writer" 2>/dev/null || break; sleep 0.1; done
   { kill -KILL -- "-$writer"; wait "$writer"; } 2>/dev/null
   cut=no; [ -e "$work/cut" ] && cut=yes
-  timed=no; [ "$(cat "$work/ended" 2>/dev/null)" = limit ] && { timed=yes; rc=124; }
+  timed=no; [ -e "$work/timedout" ] && { timed=yes; rc=124; }
   if [ "$rc" -eq 0 ]; then status=done; else status=failed; fi
   { redact <&8 | head -c "$MAX_OUT"
     [ "$cut" = yes ] && printf '\n[output cut at %s MB]\n' $((MAX_RAW_KB / 1024))

@@ -1,6 +1,6 @@
 {
   "name": "pocket",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Queue a terminal command for the user to approve from their phone, with pocket. Needs the pocket command on PATH.",
   "author": { "name": "Jerry D. Boonstra" },
   "license": "Apache-2.0"

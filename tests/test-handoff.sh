@@ -138,6 +138,7 @@ e2=$(handoff "echo edited")
 chmod u+w "$T/state/run/$e2.cmd"; printf 'echo a\033[2Kb' > "$T/state/run/$e2.cmd"; refp "$e2"
 check "copy's control-character refusal is one line, no verb list" "$(said "copy $e2" | wc -l | tr -d ' '):$(said "copy $e2" | grep -c '^verbs:')" 1:0
 check "copy's blank-run refusal is one line, no verb list" "$(said "copy $b" | wc -l | tr -d ' '):$(said "copy $b" | grep -c '^verbs:')" 1:0
+check "copy's two text refusals are those sentences" "$(said "copy $e2"; said "copy $b")" "pocket: the command text has a control character other than newline and tab"$'\n'"pocket: the command text has more than 5 blank lines in a row"
 k=$(handoff "echo secret")
 chmod u+w "$T/state/run/$k.cmd"; printf 'echo ghp_%s' "$(printf 'a%.0s' $(seq 36))" > "$T/state/run/$k.cmd"; refp "$k"
 check "copy's secret refusal reads as one sentence" "$(said "copy $k")" "pocket: the command text looks like it holds a secret"
@@ -353,6 +354,14 @@ if command -v zsh >/dev/null 2>&1; then
 else
   echo 'skip interactive zsh comment escape: zsh is not installed'
 fi
+
+# A last line holding only spaces or tabs leaves a newline behind the command, which a paste would run.
+blanktail=$(handoff "touch '$T/ran/blanktail'"$'\n \t\n  ')
+tap "copy $blanktail" > "$T/blank-copy"
+printf '%s' "touch '$T/ran/blanktail'" > "$T/want-blank"
+check 'a copy drops trailing blank lines, spaces and tabs with them' "$(cmp -s "$T/blank-copy" "$T/want-blank" && echo same)" same
+spaced=$(handoff 'echo kept   ')
+check 'a copy keeps the spaces at the end of its last command line' "$(tap "copy $spaced"; printf x)" 'echo kept   x'
 
 # A copied handoff has no expiry, and re-copy never replaces the first copy's timestamp or lock.
 recopy=$(handoff "touch '$T/ran/recopy'"$'\n\n')
