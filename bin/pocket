@@ -1342,6 +1342,54 @@ verb_card() {
   card_line "$(status_line "$1")"
 }
 
+# Full command's own lines, in pocket's words: they state what they found and never call a command safe or risky.
+# Above the command, below the asker's words, so nothing the asker wrote comes between: its lines and bytes. Under it, the
+# footer: `end of command · fingerprint` and the first 12 characters of the hash `pocket show` prints, then the network
+# commands it names and whether it pipes into a shell, each only when there is something to say. A text that imitates
+# these lines comes after the counts line and before the real footer, and the counts cover it. Words are matched, not
+# parsed: quotes and backslashes are dropped first, so a name inside quotes counts, and a script, bash -c, eval or
+# bash <(curl …) can still hide what it runs.
+FOOTER_NET='curl wget ssh scp sftp rsync nc ncat socat telnet ftp'
+count_line() {  # text; each newline ends a line and text after the last one is one more, so blank lines at the end count
+  local n b=${#1}                           # LC_ALL=C: ${#1} counts bytes
+  n=$(printf '%s' "$1" | tr -cd '\n' | wc -c | tr -d ' ')
+  [ -z "$1" ] || [ "${1: -1}" = $'\n' ] || n=$((n + 1))
+  printf '%s line%s · %s byte%s\n' "$n" "$([ "$n" -eq 1 ] || echo s)" "$b" "$([ "$b" -eq 1 ] || echo s)"
+}
+# the words of a text, one a line: quotes and backslashes dropped, split at whitespace and shell punctuation
+footer_words() { printf '%s\n' "$1" | tr -d "\"'\\\\" | tr '|&;()<>`{}$=\t ' '\n\n\n\n\n\n\n\n\n\n\n\n\n\n' | grep -v '^$'; }
+footer_lines() {  # text hash
+  local nets low
+  printf 'end of command · fingerprint %s\n' "${2:0:12}"
+  # matched as the disk finds them: a Mac's disk runs CURL as curl and SH as sh, so words are folded as the never-queue list folds them
+  low=$(printf '%sx' "$1" | fold_case) || low="${1}x"; low=${low%x}
+  nets=$(footer_words "$low" | awk -v list=" $FOOTER_NET " '
+    { w = $0; sub(/.*\//, "", w); if (index(list, " " w " ") && !seen[w]++) out = out (out ? ", " : "") w }
+    END { if (out != "") print out }')
+  [ -z "$nets" ] || printf 'network: %s\n' "$nets"
+  # each stretch after a | (never || or the >| redirect; |& too): skip sudo, env, their options (and the value of one that
+  # takes a separate value, such as -u root) and NAME=value, then is the next word a shell?
+  if printf '%s\n' "$low" | tr -d "\"'\\\\" | awk '
+      { t = t $0 "\n" }
+      END {
+        gsub(/\|\|/, "\001", t); gsub(/>\|/, ">", t); n = split(t, part, "|")
+        for (i = 2; i <= n; i++) {
+          s = part[i]; sub(/^&/, "", s); gsub(/[\t\n;&()<>`{}$]/, " ", s); m = split(s, w, " "); skip = 0
+          for (j = 1; j <= m; j++) {
+            b = w[j]; sub(/.*\//, "", b)
+            if (skip) { skip = 0; continue }
+            if (b == "sudo" || b == "env" || b ~ /^[a-z_][a-z0-9_]*=/) continue
+            if (b ~ /^-/) { if (b ~ /^-[ugcdprtp]$/ || b ~ /^--(user|group|chdir|close-from|prompt|role|type|other-user|command-timeout|unset)$/) skip = 1; continue }
+            if (b == "sh" || b == "bash" || b == "zsh") found = 1
+            break
+          }
+        }
+        exit !found
+      }'; then
+    echo 'pipes into sh'
+  fi
+}
+
 verb_full() {
   local text line out
   need_id "$1"; entry_exists "$1"; still_shown "$1"
@@ -1351,7 +1399,10 @@ verb_full() {
   printf '%s\n' "$line"
   [ ! -f "$RUN_DIR/$1.reason" ] || echo "refused: $(cat "$RUN_DIR/$1.reason")"
   printf 'from %s on %s\n\n' "$(meta_get "$1" who)" "$(meta_get "$1" item)"
-  printf '%s\n' "$text"
+  count_line "$text"
+  # the text as stored; a newline only when it has none at the end, so each line the counts name shows, blank ones too
+  printf '%s' "$text"; [ "${text: -1}" = $'\n' ] || printf '\n'
+  footer_lines "$text" "$(printf '%s' "$text" | sha)"
   [ -s "$RUN_DIR/$1.out" ] || return 0
   # bytes first (char_cut walks them one by one), then cleaned
   out=$(head -n "$CARD_OUT_LINES" "$RUN_DIR/$1.out" | head -c 1000 | clean_text cut)

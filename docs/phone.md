@@ -10,6 +10,14 @@
 
 The card is two short lines: what the ask does (its `--does` line, or its `--why` when it has none), then its `--why` or, with no `--does`, what Go and Skip do. Each is cut at 60 characters, so Go, Skip and Full command fit under it on one screen, on an iPhone too at a large text size. Full command shows the whole ask, who asked, the command and the first lines of any output.
 
+**Full command adds pocket's own lines around the command.** They state what pocket found and never call a command safe or risky.
+
+- **Above the command,** right under the asker's words: its lines and bytes, such as `3 lines · 214 bytes`. Each newline ends a line, text after the last newline is one more, and blank lines at the end count.
+- **Under it:** `end of command · fingerprint` and the first 12 characters of the hash `pocket show` prints, so you can match the phone with the Mac.
+- **Then, only when there is something to say:** `network:` and the network commands the text names, from `curl`, `wget`, `ssh`, `scp`, `sftp`, `rsync`, `nc`, `ncat`, `socat`, `telnet` and `ftp` (a word matches when it is the name or ends in `/name`), and `pipes into sh` when a `|` or `|&` leads to `sh`, `bash` or `zsh`, also after `sudo`, `env` or with a path.
+- **Words are matched, not parsed.** A name inside quotes or after `=` counts too, and capitals count as the disk reads them: a Mac runs `CURL` as `curl`. A script, `bash -c`, `eval` or `bash <(curl …)` can hide what it runs, and the footer can't see into it.
+- **Text that imitates these lines** comes after the real counts line and before the real footer, and the counts cover it. If what you read doesn't add up to the count above the command, read it again. The count is of the text's lines, not the rows a long line wraps into on the phone.
+
 **A handoff is yours to run, in a terminal app on the device that can already log in to the computer.** A command queued with `pocket ask --handoff` (one pocket would refuse to run, or one that asks for a password) shows the same two-line card with Copy and open terminal, and Skip. Copy fetches the command over ssh, puts it on this device's clipboard only and opens your terminal app (`handoff_app`, Termius by default): tap your computer there and paste. Nothing runs it for you, and the command never travels in the push, only the entry's id. **Termius tip:** press and hold in the terminal, then tap Paste. Termius's [mobile terminal page](https://docs.termius.com/terminal/mobile-terminal) covers the rest. `handoff_app` is written into the shortcut when it is made: after changing it, run `pocket shortcut make` again and import the new shortcut.
 
 **After the first Copy, a handoff can be copied again until withdrawn, with no time limit.** Open the same notification and choose Copy and open terminal again. Its card and Full command say `Copied before at HH:MM`, the time of the first Copy. The first Copy must happen within 4 hours of queuing.
