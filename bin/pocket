@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # pocket: an "I'm on my phone" flag, a run queue you approve from your phone, and the one door the device's ssh key opens.
-# From a shell, sessions use `pocket on|off|state|ask|withdraw|show|result [--wait]|key|shortcut|where|push|version`. Run by sshd as the forced command of the device
+# From a shell, sessions use `pocket on|off|state|ask|withdraw|show|result [--wait]|log|key|shortcut|where|push|version`. Run by sshd as the forced command of the device
 # key, it reads $SSH_ORIGINAL_COMMAND instead and allows only `on|off|state|show|card|full|hash|text|run|skip|copy`. The verb lists
 # are closed: anything else exits 2 with the list. Input never reaches a shell: the verb is matched against fixed words,
 # ids and hashes must match a strict pattern, and a queued command's text never comes in over ssh: it sits in a file on
@@ -13,7 +13,7 @@ umask 077
 export LC_ALL=C
 
 SSH_VERBS="on off state show card full hash text run skip copy"
-LOCAL_VERBS="on off state ask withdraw show result key shortcut where push version"
+LOCAL_VERBS="on off state ask withdraw show result log key shortcut where push version"
 POCKET_VERSION=    # install.sh writes the version here in the installed copy; a checkout reads its VERSION file
 MAX_TEXT=2000          # bytes; a longer command cannot be read whole on a phone
 MAX_AGE=14400          # seconds an entry can wait for its tap (4 hours)
@@ -39,6 +39,8 @@ use_config() {
   STATE_DIR=$cfg_state_dir
   FLAG=$STATE_DIR/flag
   RUN_DIR=$STATE_DIR/run
+  TAP_LOG=$STATE_DIR/taps.log
+  TAP_ROLL_LOCK=$STATE_DIR/taps.roll.lock
   LIMIT=$cfg_run_limit          # seconds a run may take
   GRACE=$cfg_kill_grace         # seconds between TERM and KILL
   SCRATCH_PREFIXES=$cfg_scratch_prefixes
@@ -68,6 +70,7 @@ refuse() {
 # For a refused tap (including copy on a handled entry), an expired or gone entry, or a bad id or hash: read in an alert on the phone, so its one
 # sentence with no verb list under it. A shell's `show` or `result` of such an entry says the same.
 refuse_tap() {
+  tap_refusal=$1     # for the tap log's outcome word (tap_outcome)
   echo "pocket: $1" >&2
   exit 2
 }
@@ -109,8 +112,8 @@ set_flag() {
   tmp=$(mktemp "$STATE_DIR/flag.XXXXXX") || exit 1
   printf '%s\n%s\n' "$1" "$(date +%s)" > "$tmp" && mv "$tmp" "$FLAG" || exit 1
 }
-verb_on() { set_flag on; echo "on 0s"; }
-verb_off() { set_flag off; echo "off 0s"; }
+verb_on() { set_flag on; tap_word=on; echo "on 0s"; }
+verb_off() { set_flag off; tap_word=off; echo "off 0s"; }
 verb_state() {
   local value set_at
   [ -r "$FLAG" ] || { echo none; return; }
@@ -294,6 +297,7 @@ handled_tap() {  # id report|refuse
     refuse_tap "This request is being withdrawn or replaced; tap again for its status."
   fi
   # any other status is still pending: another tap holds the lock and has not written how it ends
+  case $st in done|failed|skipped|refused|running|handed) tap_word=already-$st ;; *) tap_word=busy ;; esac
   line=$(handled_line "$1" "$st" "$2") || line="Already handled: this request was tapped."
   [ "$2" = report ] || refuse_tap "$line"
   printf '%s\n' "$line"
@@ -1487,6 +1491,7 @@ verb_copy() {
   if [ "$st" = handed ]; then
     # No lock or status write: preserve the first copy time and never restore a withdrawn entry.
     [ "$(status_of "$1")" = handed ] || refuse_handled "$1"
+    tap_word=copied-again
     printf '%s\n' "$(handled_line "$1" handed)" >&2
     printf '%s' "$text"
     return
@@ -1494,6 +1499,7 @@ verb_copy() {
   take_lock "$1" || refuse_handled "$1"
   [ "$(status_of "$1")" = pending ] || refuse_handled "$1"
   echo handed > "$RUN_DIR/$1.status"
+  tap_word=copied
   printf '%s' "$text"
 }
 
@@ -1503,6 +1509,7 @@ verb_skip() {
   take_lock "$1" || report_handled "$1"
   [ "$(status_of "$1")" = pending ] || report_handled "$1"
   echo skipped > "$RUN_DIR/$1.status"
+  tap_word=skipped
   print_result "$1"
 }
 
@@ -1513,6 +1520,7 @@ refuse_go_on_handoff() {  # id; Go never runs a handoff
 }
 # A run that cannot be set up never starts the command. Output and exit code go before the status, as in verb_run.
 run_unprepared() {
+  tap_word=not-started
   echo "pocket could not prepare the run; the command was not started" > "$RUN_DIR/$1.out"
   echo 1 > "$RUN_DIR/$1.rc"
   echo failed > "$RUN_DIR/$1.status"
@@ -1544,6 +1552,7 @@ verb_run() {
   if reason=$(printf '%s' "$text" | deny_problem); then   # again here: the entry may have been edited since ask
     echo "$reason" > "$RUN_DIR/$id.reason"
     echo refused > "$RUN_DIR/$id.status"
+    tap_word=refused
     print_result "$id"
     exit 2
   fi
@@ -1561,6 +1570,7 @@ verb_run() {
   # The raw output is not yet redacted, so it never has a name while it holds anything: 7 writes it, 8 reads it, and the
   # name is gone before the command starts. The system frees it when the last holder ends, however that happens.
   { exec 7> "$work/raw" && exec 8< "$work/raw" && rm -f "$work/raw"; } 2>/dev/null || run_unprepared "$id"
+  tap_word=started; tap_log_now 0                   # as late as it can be: nothing from here on keeps the command from starting
   set -m                                            # the writer and the command each get their own process group
   # The writer of the output file. The file-size limit is its alone, never the command's, whose files are not limited.
   # With SIGXFSZ ignored, a write past the limit fails: that marks the output cut, and the rest is read and thrown
@@ -1709,6 +1719,106 @@ verb_result_wait() {  # id [seconds]
     fi
     sleep 1
   done
+}
+
+# ---- the tap log: one line in state_dir/taps.log for each run, skip, copy, on and off from the device ----
+# Time (UTC), verb, id, the first 12 of the entry's stored fingerprint (not the hash the device sent), one outcome word and
+# the first field of SSH_CLIENT, with `-` for a field that doesn't apply or isn't valid: nothing the device sends is written
+# unchecked, and no command text or output. One EXIT trap writes it, so every refusal is covered; run writes its line
+# itself, just before the command starts, and drops the trap. A tap never fails or waits because of the log: it writes
+# only to a missing or regular file, ignores a failed write, and leaves a roll another tap holds to a later tap. Past
+# TAP_LOG_MAX bytes the log is renamed taps-rolled-<UTC time>.log, and older rolled files are removed. It is a record, not
+# proof: anything running as you can edit it.
+TAP_LOG_MAX=262144     # bytes
+TAP_LOCK_STALE=60      # seconds; a roll takes far less, so an older lock was left by a tap that died
+tap_verb='' tap_id='' tap_word='' tap_refusal=''
+tap_outcome() {  # exit code; prints the outcome word. A word the tap set wins; else the refusal it gave says it
+  if [ -n "$tap_word" ]; then printf '%s' "$tap_word"; return; fi
+  case $tap_refusal in
+    '') if [ "$1" -eq 2 ]; then printf bad-request; else printf refused; fi ;;   # refuse: the wrong words for the verb
+    'not an id'|'not a hash') printf bad-request ;;
+    "$NO_ENTRY") printf no-entry ;;
+    "$EXPIRED") printf expired ;;
+    "$CHANGED"|"$UNCHECKABLE") printf changed ;;
+    'This request was withdrawn by '*) printf withdrawn ;;
+    'This request was replaced by '*) printf superseded ;;
+    'the hash does not match the text on file') printf hash-mismatch ;;
+    'This request is being withdrawn or replaced'*) printf busy ;;
+    *) printf refused ;;
+  esac
+}
+plain_file() { [ -f "$1" ] && [ ! -L "$1" ]; }
+# The roll lock is published with a hard link, as take_lock's ending lock is: link never opens its target, so a FIFO,
+# directory or symlink already at the lock path makes it fail at once, where noclobber's create would open a FIFO and wait.
+tap_roll_take() {
+  local tmp rc=1
+  tmp=$(mktemp "$STATE_DIR/taps.roll.XXXXXX") || return 1
+  if link "$tmp" "$TAP_ROLL_LOCK" 2>/dev/null; then rc=0; fi
+  rm -f -- "$tmp"
+  return "$rc"
+}
+tap_roll_lock() {  # 0 when this tap holds the roll lock; never waits
+  local at
+  tap_roll_take && return 0
+  at=$(stat -c %Y "$TAP_ROLL_LOCK" 2>/dev/null || stat -f %m "$TAP_ROLL_LOCK" 2>/dev/null) || return 1
+  [[ $at =~ ^[0-9]{1,12}$ ]] && [ $(( $(date +%s) - 10#$at )) -gt "$TAP_LOCK_STALE" ] || return 1
+  rm -f -- "$TAP_ROLL_LOCK"
+  tap_roll_take
+}
+tap_log_roll() {
+  local rolled f files
+  plain_file "$TAP_LOG" && [ $(( $(wc -c < "$TAP_LOG") )) -ge "$TAP_LOG_MAX" ] || return 0
+  tap_roll_lock || return 0
+  # again under the lock: another tap may have rolled it a moment ago
+  if plain_file "$TAP_LOG" && [ $(( $(wc -c < "$TAP_LOG") )) -ge "$TAP_LOG_MAX" ]; then
+    rolled=$STATE_DIR/taps-rolled-$(date -u +%Y-%m-%dT%H%M%SZ).log
+    if [ ! -e "$rolled" ] && [ ! -L "$rolled" ] && mv -f -- "$TAP_LOG" "$rolled"; then
+      set +f; files=("$STATE_DIR"/taps-rolled-*.log); set -f
+      for f in "${files[@]}"; do
+        if [ "$f" != "$rolled" ] && plain_file "$f"; then rm -f -- "$f"; fi
+      done
+    fi
+  fi
+  rm -f -- "$TAP_ROLL_LOCK"
+}
+tap_log_write() {  # exit code
+  local id=- fp=- addr word now
+  word=$(tap_outcome "$1")
+  if [[ $tap_id =~ ^[0-9a-f]{8}$ ]]; then
+    id=$tap_id
+    if plain_file "$RUN_DIR/$id.meta"; then fp=$(fingerprint_of "$id"); fp=${fp:0:12}; fi
+    [ -n "$fp" ] || fp=-
+  fi
+  addr=${SSH_CLIENT-}; addr=${addr%% *}
+  [[ $addr =~ ^[0-9A-Fa-f.:]{1,45}$ ]] || addr=-
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ) || return 0
+  [ -d "$STATE_DIR" ] || { mkdir -p "$STATE_DIR" && chmod 700 "$STATE_DIR"; } || return 0
+  tap_log_roll
+  if [ ! -e "$TAP_LOG" ] && [ ! -L "$TAP_LOG" ] || plain_file "$TAP_LOG"; then
+    printf '%s %s %s %s %s %s\n' "$now" "$tap_verb" "$id" "$fp" "$word" "$addr" >> "$TAP_LOG"   # one short write: two taps leave two whole lines
+  fi
+}
+# Writes the tap's line now, once: run calls it just before the command starts, the EXIT trap for every other ending.
+tap_log_now() {  # exit code
+  [ -n "$tap_verb" ] || return 0
+  trap - EXIT
+  tap_log_write "$1" > /dev/null 2>&1 7>&- 8<&-   # nothing it starts may hold the run's raw output
+  tap_verb=''
+}
+tap_logged() {  # the EXIT trap: the tap keeps its own exit code
+  local rc=$?
+  tap_log_now "$rc"
+  exit "$rc"
+}
+
+# log [n]: the last n lines, 20 by default, newest last: the newest rolled file, then taps.log.
+verb_log() {
+  local n=${1-20} f rolled='' files out
+  [[ $n =~ ^[1-9][0-9]{0,8}$ ]] || refuse "log takes: [n], a whole number above zero"
+  set +f; files=("$STATE_DIR"/taps-rolled-*.log); set -f
+  for f in "${files[@]}"; do if plain_file "$f"; then rolled=$f; fi; done   # the names sort by time
+  out=$( { if [ -n "$rolled" ]; then cat -- "$rolled"; fi; if plain_file "$TAP_LOG"; then cat -- "$TAP_LOG"; fi; } | tr -d '\000-\010\013-\037\177' | tail -n "$n")   # no control bytes, as result shows output
+  if [ -z "$out" ]; then echo "no taps logged yet"; else printf '%s\n' "$out"; fi
 }
 
 # ---- key add: let one device public key into authorized_keys as ONE forced-command line:
@@ -2025,8 +2135,15 @@ lib=$HOME/.local/share/pocket/lib
 pocket_config_load || no_config
 use_config
 case $verb in
-  on|off|ask|run|skip|withdraw|shortcut|copy|show|card|full|hash|text|result) check_state_dirs ;;
+  on|off|ask|run|skip|withdraw|shortcut|copy|show|card|full|hash|text|result|log) check_state_dirs ;;
 esac
+# A tap that can change something leaves one line in the tap log, however it ends (tap_logged). Only from the device.
+if [ "$mode" = ssh ]; then
+  case $verb in
+    run|skip|copy) tap_verb=$verb tap_id=${1-}; trap tap_logged EXIT ;;
+    on|off)        tap_verb=$verb; trap tap_logged EXIT ;;
+  esac
+fi
 
 case $verb in
   on|off|state|where) [ $# -eq 0 ] || refuse "$verb takes no arguments"; "verb_$verb" ;;
@@ -2038,6 +2155,7 @@ case $verb in
                        verb_result_wait "$1" "${@:3}" ;;
                   *) refuse "result takes an id, then --wait [seconds]" ;;
                 esac ;;
+  log)          [ $# -le 1 ] || refuse "log takes: [n], a whole number above zero"; verb_log "$@" ;;
   run)          [ $# -eq 2 ] || refuse "run takes an id and a hash"; verb_run "$1" "$2" ;;
   ask)          verb_ask "$@" ;;
   push)         verb_push "$@" ;;

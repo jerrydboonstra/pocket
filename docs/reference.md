@@ -4,12 +4,12 @@
 
 ## Verbs
 
-- **From a shell:** `on`, `off`, `state`, `ask`, `withdraw`, `show`, `result` (with `--wait`), `key`, `shortcut`, `where`, `push`, `version` (or `--version`).
+- **From a shell:** `on`, `off`, `state`, `ask`, `withdraw`, `show`, `result` (with `--wait`), `log`, `key`, `shortcut`, `where`, `push`, `version` (or `--version`).
 - **From the device, over ssh:** `on`, `off`, `state`, `show`, `card`, `full`, `hash`, `text`, `run`, `skip`, `copy`.
 
 Both lists are closed: anything else exits 2 and prints the list. A shell cannot run or skip its own entry. That stops accidents; it is no wall against a hostile program on the same computer, which could run the command itself.
 
-**What each verb does.** `ask`, `withdraw`, `result`, `where` and `push` have their own sections below and in [Notifications](notifications.md).
+**What each verb does.** `ask`, `withdraw`, `result`, `log`, `where` and `push` have their own sections below and in [Notifications](notifications.md).
 
 - **`on`, `off`:** set the flag that says you are away from the computer (`on`) or back (`off`); `where` reads it. Each prints the flag and its age, such as `on 0s`.
 - **`version`, `--version`:** prints `pocket <version>`, the installed copy's or the checkout's. The device can't ask for it.
@@ -63,6 +63,19 @@ If pocket was cut short and the run's start plus its run limit and grace period 
 - **One reading:** the printed `status` line and the exit code come from the same reading of the status, so a run that finishes as the wait looks is never printed with one status and the exit code of another.
 - **The codes can overlap:** a command can exit 124 or 125 itself, and a run stopped at the run limit is recorded as 124. Read the `status` line, and for a run the `Do:` line, to tell them apart.
 - **It changes nothing:** a wait writes nothing but what every read does: a pending entry past its 4 hours is marked `expired`.
+
+**The tap log.** Each tap from the device that can change something (`run`, `skip`, `copy`, `on` and `off`) adds one line to `taps.log` in `state_dir`, so you can look back at what was approved, when and from where. `pocket log [n]` prints the last `n` lines, 20 by default, newest last; with none yet it says `no taps logged yet` and exits 0. `n` is a whole number above zero, or the exit code is 2. The device can't call `log`, and `on` and `off` typed in a shell write nothing, nor do the verbs that only read.
+
+```
+2026-12-15T16:52:54Z run 1a2b3c4d 9f86d081884c started 203.0.113.9
+```
+
+- **The fields:** the time (UTC), the verb, the entry id, the first 12 characters of the entry's stored hash (as `show` prints it, not the hash the device sent), the outcome and the client address (the first field of `SSH_CLIENT`). A field that doesn't apply, or an id that isn't valid, is `-`. The command's text and output are never logged.
+- **The outcome**, one word: `on`, `off`, `started`, `not-started` (Go was accepted but pocket couldn't start the command), `skipped`, `copied`, `copied-again` (a handoff copied before), `refused`, `already-<status>` (such as `already-done`), `busy` (another tap or a withdrawal holds the entry and hasn't finished), `expired`, `withdrawn`, `superseded`, `changed` (failed the fingerprint check), `hash-mismatch`, `no-entry` or `bad-request` (not an id or hash, or the wrong number of words).
+- **A run is logged just before its command starts,** with `started`, so a run that is cut short is still in the log; `pocket result` says how it ended.
+- **Past 256 KB** the log is renamed `taps-rolled-<UTC time>.log`, such as `taps-rolled-2026-12-15T165254Z.log`, and a new `taps.log` starts; only the newest rolled file is kept, and `pocket log` reads it, then `taps.log`. Both are readable only by you.
+- **A tap never waits or fails because of the log.** If another tap is rolling it, the line goes on the end of `taps.log` and a later tap rolls it; a roll lock older than a minute, left by a tap that died, is taken over. If the log can't be written, or its path is not a regular file (a directory, a symbolic link, a FIFO), the line is skipped and the tap does exactly what it would have done, with the same exit code.
+- **It is a record, not proof.** Any program running as you can edit or delete it.
 
 **Say what you are approving.** Three optional `ask` options shape the notification and the card:
 
@@ -128,7 +141,7 @@ A run limits its time (`run_limit`, 120 seconds by default) and its output, and 
 - **Defaults:** A missing file means every default.
 - **Unknown keys:** A key this pocket doesn't know, such as a newer pocket's setting, is skipped with a warning on stderr naming its line, each time the file is read, and the rest still loads; a misspelt key is skipped the same way, so read that warning.
 
-- `state_dir` (default `~/.local/state/pocket`): where the flag and the queue live. A leading `~/` is your home folder; nothing else is expanded
+- `state_dir` (default `~/.local/state/pocket`): where the flag, the queue and the tap log live. A leading `~/` is your home folder; nothing else is expanded
 - `run_limit` (default `120`): seconds a command may run
 - `kill_grace` (default `5`): seconds between asking it to stop and killing it
 - `notify` (default `none`): `none`, or `command` or `pushover` to be told about a new entry
@@ -147,7 +160,7 @@ Each key can also be set by an environment variable: `POCKET_` and the key in ca
 
 The config file, the deny file and the hosts file must belong to you and must not be writable by group or others. A bad config refuses every verb with exit 2 and says why, except `where`, which answers `unknown bad config`.
 
-Every verb that reads or writes queue entries, plus `on`, `off` and `shortcut`, checks `state_dir` and its `run` directory before use. A symbolic link, another owner, or a non-directory path causes exit 2 with one reason line. Parent directories are not checked.
+Every verb that reads or writes queue entries, plus `on`, `off`, `log` and `shortcut`, checks `state_dir` and its `run` directory before use. A symbolic link, another owner, or a non-directory path causes exit 2 with one reason line. Parent directories are not checked.
 
 ## The never-queue list
 
