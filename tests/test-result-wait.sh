@@ -134,6 +134,37 @@ check "a run that is only slow is not finished: the wait gives up with 124" "$(w
 check "slow: the result says to wait" "$(grep -c -x 'Do: wait for it to finish' "$T/w.out")" 1
 check "slow: nothing changed" "$(snapshot "$id")" "$before"
 
+# ---- the result printed and the exit code come from one reading of the status ----
+# The status file is a named pipe here, so the test decides what each read of it sees: the readings it is given in turn,
+# then the last one for good (done, when only one is given). A wait must print the reading it decided on, not a later
+# one. The feeder waits a second between writes, so a slow reader never gets two writes in one read.
+racy() {  # id delay reading...: the first reading comes after delay seconds
+  local fifo=$T/state/run/$1.status delay=$2
+  printf '%s 1 1\n' "$(( $(date +%s) - 300 ))" > "$T/state/run/$1.started"; echo 0 > "$T/state/run/$1.rc"
+  rm -f "$fifo"; mkfifo "$fifo"
+  shift 2; [ $# -ge 2 ] || set -- "$1" done
+  ( sleep "$delay"
+    while [ $# -gt 1 ]; do printf '%s\n' "$1" > "$fifo"; shift; sleep 1; done
+    while :; do printf '%s\n' "$1" > "$fifo"; sleep 1; done ) & feeder=$!
+}
+unracy() { kill "$feeder" 2>/dev/null; wait "$feeder" 2>/dev/null; rm -f "$T/state/run/$1.status"; echo done > "$T/state/run/$1.status"; }
+id=$(ask $'touch '"$T"$'/ran/race\n'); racy "$id" 0 running
+code=$(wait_for "$id" --wait 20); unracy "$id"
+check "a run that ends just after the wait sees it past its end: it prints done and exits 0" "$(status_line) $code" "status done 0"
+id=$(ask $'touch '"$T"$'/ran/race2\n'); racy "$id" 5 pending
+code=$(wait_for "$id" --wait 1); unracy "$id"
+check "a wait that gives up as the entry finishes prints what it gave up on" "$(status_line) $code" "status pending 124"
+id=$(ask $'touch '"$T"$'/ran/race3\n'); racy "$id" 5 '' pending
+code=$(wait_for "$id" --wait 1); unracy "$id"
+check "a wait that gives up as the status is being rewritten looks once more before it prints" "$(status_line) $code" "status pending 124"
+id=$(ask $'touch '"$T"$'/ran/race4\n'); racy "$id" 0 running running done
+code=$(wait_for "$id" --wait); unracy "$id"
+check "a run still running after the extra seconds, done just after: it prints running and exits 125" "$(status_line) $code" "status running 125"
+# the time a status is seen empty counts only while every look sees it empty: two rewrites far apart are not one damage
+id=$(ask $'touch '"$T"$'/ran/race5\n'); racy "$id" 0 '' pending pending pending pending pending pending pending '' pending
+code=$(wait_for "$id" --wait 14); unracy "$id"
+check "a status empty at two looks 8 s apart, pending between: the wait gives up with 124" "$(status_line) $code" "status pending 124"
+
 # ---- a status being rewritten ----
 # pocket writes a status with echo >, which empties the file first: a read in that instant sees nothing. That is not an end.
 id=$(ask $'touch '"$T"$'/ran/torn\n'); : > "$T/state/run/$id.status"
@@ -143,6 +174,15 @@ echo pending > "$T/state/run/$id.status"
 check "a status rewritten over and over during the wait never ends it early" "$(wait_for "$id" --wait 3)" 124
 wait
 check "and its result says pending" "$(status_line)" "status pending"
+# one left empty is not being rewritten but damaged: it ends a wait with no number, as a status pocket doesn't know
+id=$(ask $'touch '"$T"$'/ran/empty\n'); : > "$T/state/run/$id.status"
+start=$SECONDS
+"$pocket" result "$id" --wait > "$T/w.out" 2> "$T/w.err" & ew=$!
+while kill -0 "$ew" 2>/dev/null && [ $(( SECONDS - start )) -lt 15 ]; do sleep 1; done
+if kill -0 "$ew" 2>/dev/null; then kill "$ew"; wait "$ew" 2>/dev/null; got="still waiting after 15 s"; else wait "$ew"; got=$?; fi
+check "a status left empty ends a wait with no number: 125" "$got" 125
+check "a few seconds after it was emptied" "$(( SECONDS - start >= 4 && SECONDS - start <= 12 ))" 1
+check "and prints the result as it stands" "$(status_line)" "status "
 
 # ---- a wait that gives up changes nothing ----
 id=$(ask $'touch '"$T"$'/ran/untouched\n')

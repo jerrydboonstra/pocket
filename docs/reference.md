@@ -54,11 +54,13 @@ If pocket was cut short and the run's start plus its run limit and grace period 
 | `handed` (a copied handoff) | 125: pocket never learns how it went |
 | still `running`, but cut short | 125 |
 | not finished when the wait gives up | 124 |
-| a status pocket doesn't know | 125 |
+| a status pocket doesn't know, or a status file the wait sees empty for more than 5 seconds | 125 |
 | gone during the wait, or no such entry | 2, with the sentence a tap would show |
 
 - **What ends a wait with no number:** a pending entry expires 4 hours after it was queued, and a run finishes, or counts as cut short, once its start plus the run limit and grace period has passed. So a wait with no number ends too, unless the entry's record was edited by hand into something pocket can't read: a `created` time or a `.started` line that isn't pocket's own. Then `result` can't tell either, and the wait goes on until it is stopped; give it a number if that matters.
 - **A run cut short:** once that time has passed, the wait gives the run 3 more seconds in case it is writing its result, looks once more, then prints the message above and exits 125. It changes no status and runs nothing again. Those 3 seconds can take a wait up to 3 seconds past its number.
+- **An empty status:** pocket rewrites a status file by emptying it first, so a wait that sees it empty looks again. One the wait has seen empty at every look for more than 5 seconds is damaged, and ends the wait with 125. If the status is empty just as a wait with a number gives up, it looks once more a second later, so the wait can end a second past its number.
+- **One reading:** the printed `status` line and the exit code come from the same reading of the status, so a run that finishes as the wait looks is never printed with one status and the exit code of another.
 - **The codes can overlap:** a command can exit 124 or 125 itself, and a run stopped at the run limit is recorded as 124. Read the `status` line, and for a run the `Do:` line, to tell them apart.
 - **It changes nothing:** a wait writes nothing but what every read does: a pending entry past its 4 hours is marked `expired`.
 

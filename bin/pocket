@@ -1521,9 +1521,9 @@ verb_run() {
 stopped_note() { printf 'stopped at the run limit (%s s), not finished: run it from a terminal' "$(cat "$RUN_DIR/$1.stopped")"; }
 
 # What / Why / Do first (plain text: Show Result renders no markup), then the status, exit code and output set apart.
-print_result() {
+print_result() {  # id [status]: with a status already read, it prints that reading
   local st what next
-  st=$(status_of "$1")
+  if [ $# -ge 2 ]; then st=$2; else st=$(status_of "$1"); fi
   what=$st
   case $st in
     done|failed)  what="ran (exit $(cat "$RUN_DIR/$1.rc"))" ;;
@@ -1560,16 +1560,22 @@ verb_result() { need_id "$1"; entry_exists "$1"; quiet_pipe print_result "$1"; }
 # it has, returns 1 while it can still change, and 2 when the entry is gone. done and failed end with the command's own
 # code (124 for a run stopped at the limit, as recorded); every other end, a copied handoff (pocket never learns how it
 # went) and a status pocket doesn't know end with 125. A run still marked running past its start + limit + grace was cut
-# short: it never ends by itself, so it counts as finished, with 125. An empty status is one being rewritten, not an end. Reading a stale pending entry marks it expired
+# short: it never ends by itself, so it counts as finished, with 125. An empty status is one being rewritten, not an end,
+# unless the caller has seen it empty for more than WAIT_EMPTY seconds: then it is damaged, and ends as a status pocket
+# doesn't know. Given a status already read, it decides from that reading. Reading a stale pending entry marks it expired
 # (status_of), as every read does; nothing else is written.
 WAIT_SETTLE=3          # seconds a wait gives a run past its end to write its result before it calls it cut short
-finished_code() {  # id
+WAIT_EMPTY=5           # seconds an empty status counts as one being rewritten (echo > leaves it empty for an instant)
+finished_code() {  # id [status [seconds seen empty]]
   local st rc
   [ -f "$RUN_DIR/$1.cmd" ] && [ -f "$RUN_DIR/$1.meta" ] || return 2
-  st=$(status_of "$1")
+  if [ $# -ge 2 ]; then st=$2; else st=$(status_of "$1"); fi
   case $st in
     missing) return 2 ;;
-    pending|'') return 1 ;;   # empty: a status being rewritten (echo > truncates first), as handled_tap reads it
+    pending) return 1 ;;
+    '') # being rewritten (echo > truncates first), as handled_tap reads it, unless it has been empty that long
+      [ "${3:-0}" -gt "$WAIT_EMPTY" ] || return 1
+      echo 125 ;;
     running) run_past_end "$1" || return 1; echo 125 ;;
     done|failed)
       rc=$(cat "$RUN_DIR/$1.rc" 2>/dev/null)
@@ -1580,19 +1586,28 @@ finished_code() {  # id
 # result <id> --wait [seconds]: checks about once a second until the entry has finished, then prints what result prints
 # and exits with finished_code's code. With seconds, it gives up after that long: the result as it stands, exit 124.
 verb_result_wait() {  # id [seconds]
-  local id=$1 deadline='' code fin settled=no
+  local id=$1 deadline='' st code fin settled=no late=no now empty_since='' empty_for
   need_id "$id"; entry_exists "$id"
   if [ $# -ge 2 ]; then deadline=$(( $(date +%s) + 10#$2 )); fi
   while :; do
-    code=$(finished_code "$id"); fin=$?
+    # one reading of the status per look: the code and the printed result both come from it
+    st=$(status_of "$id")
+    # how long this wait has seen the status empty at every look: from its own looks, not the file's time
+    empty_for=0
+    if [ -z "$st" ]; then now=$(date +%s); empty_since=${empty_since:-$now}; empty_for=$(( now - empty_since )); else empty_since=''; fi
+    code=$(finished_code "$id" "$st" "$empty_for"); fin=$?
     case $fin in
       2) refuse_tap "$NO_ENTRY" ;;
       0) # a run just past its end may be writing its result: give it a few seconds, once, then look again
-         if [ "$settled" = no ] && [ "$(status_of "$id")" = running ]; then settled=yes; sleep "$WAIT_SETTLE"; continue; fi
-         quiet_pipe print_result "$id"; exit "$code" ;;
+         if [ "$settled" = no ] && [ "$st" = running ]; then settled=yes; sleep "$WAIT_SETTLE"; continue; fi
+         quiet_pipe print_result "$id" "$st"; exit "$code" ;;
     esac
-    # -gt: the clock counts whole seconds, so -ge could give up up to a second early
-    if [ -n "$deadline" ] && [ "$(date +%s)" -gt "$deadline" ]; then quiet_pipe print_result "$id"; exit 124; fi
+    # -gt: the clock counts whole seconds, so -ge could give up up to a second early. An empty reading is most likely a
+    # status being rewritten: rather than print it, look once more.
+    if [ -n "$deadline" ] && [ "$(date +%s)" -gt "$deadline" ]; then
+      if [ -n "$st" ] || [ "$late" = yes ]; then quiet_pipe print_result "$id" "$st"; exit 124; fi
+      late=yes
+    fi
     sleep 1
   done
 }
