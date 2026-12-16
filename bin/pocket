@@ -40,7 +40,6 @@ use_config() {
   FLAG=$STATE_DIR/flag
   RUN_DIR=$STATE_DIR/run
   TAP_LOG=$STATE_DIR/taps.log
-  TAP_ROLL_LOCK=$STATE_DIR/taps.roll.lock
   LIMIT=$cfg_run_limit          # seconds a run may take
   GRACE=$cfg_kill_grace         # seconds between TERM and KILL
   SCRATCH_PREFIXES=$cfg_scratch_prefixes
@@ -1730,7 +1729,9 @@ verb_result_wait() {  # id [seconds]
 # TAP_LOG_MAX bytes the log is renamed taps-rolled-<UTC time>.log, and older rolled files are removed. It is a record, not
 # proof: anything running as you can edit it.
 TAP_LOG_MAX=262144     # bytes
-TAP_LOCK_STALE=60      # seconds; a roll takes far less, so an older lock was left by a tap that died
+TAP_LOCK_SLOT=60       # seconds; a roll takes far less, so a lock from two slots back was left by a tap that died
+# Only these names are pocket's rolled files: a taps-rolled-mine.log you made is never read or removed.
+TAP_ROLLED_GLOB='taps-rolled-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z.log'
 tap_verb='' tap_id='' tap_word='' tap_refusal=''
 tap_outcome() {  # exit code; prints the outcome word. A word the tap set wins; else the refusal it gave says it
   if [ -n "$tap_word" ]; then printf '%s' "$tap_word"; return; fi
@@ -1748,38 +1749,76 @@ tap_outcome() {  # exit code; prints the outcome word. A word the tap set wins; 
   esac
 }
 plain_file() { [ -f "$1" ] && [ ! -L "$1" ]; }
-# The roll lock is published with a hard link, as take_lock's ending lock is: link never opens its target, so a FIFO,
-# directory or symlink already at the lock path makes it fail at once, where noclobber's create would open a FIFO and wait.
-tap_roll_take() {
+# The roll lock is taps.roll.<slot>.lock, a slot being TAP_LOCK_SLOT seconds of the clock, and a roll holds two: its own
+# slot's and the next's. Any two taps whose clocks read within a slot of each other want the same name, and link gives
+# it to one. No tap removes a lock to get past it: a crash's locks just stop being in the way two slots later, and each
+# roll tidies away those named two or more slots before its own, which no tap can take any more, along with temp files
+# a killed tap left. Each is published with a hard link, as take_lock's ending lock is: link never opens its target, so a
+# FIFO, directory or symlink already there makes it fail at once, where noclobber's create would open a FIFO and wait.
+tap_roll_take() {  # slot
   local tmp rc=1
-  tmp=$(mktemp "$STATE_DIR/taps.roll.XXXXXX") || return 1
-  if link "$tmp" "$TAP_ROLL_LOCK" 2>/dev/null; then rc=0; fi
+  tmp=$(mktemp "$STATE_DIR/taps.roll.$1.XXXXXX") || return 1   # the slot in its name, so a killed tap's is tidied too
+  if link "$tmp" "$STATE_DIR/taps.roll.$1.lock" 2>/dev/null; then rc=0; fi
   rm -f -- "$tmp"
   return "$rc"
 }
-tap_roll_lock() {  # 0 when this tap holds the roll lock; never waits
-  local at
-  tap_roll_take && return 0
-  at=$(stat -c %Y "$TAP_ROLL_LOCK" 2>/dev/null || stat -f %m "$TAP_ROLL_LOCK" 2>/dev/null) || return 1
-  [[ $at =~ ^[0-9]{1,12}$ ]] && [ $(( $(date +%s) - 10#$at )) -gt "$TAP_LOCK_STALE" ] || return 1
-  rm -f -- "$TAP_ROLL_LOCK"
-  tap_roll_take
+tap_roll_lock() {  # prints the slot when this tap holds the roll lock; never waits
+  local now slot
+  now=$(date +%s) && [[ $now =~ ^[0-9]{1,12}$ ]] || return 1
+  slot=$(( 10#$now / TAP_LOCK_SLOT ))
+  tap_roll_take "$slot" || return 1
+  if tap_roll_take $(( slot + 1 )); then echo "$slot"; return 0; fi
+  rm -f -- "$STATE_DIR/taps.roll.$slot.lock"   # this tap's own: it just made it
+  return 1
+}
+tap_roll_unlock() {  # slot: drops this tap's two locks, and any lock or temp file left two or more slots back
+  local f k files
+  rm -f -- "$STATE_DIR/taps.roll.$1.lock" "$STATE_DIR/taps.roll.$(( $1 + 1 )).lock"
+  set +f; files=("$STATE_DIR"/taps.roll.[0-9]*); set -f
+  for f in "${files[@]}"; do
+    [[ ${f##*/} =~ ^taps\.roll\.([0-9]{1,11})\.(lock|[A-Za-z0-9]{6})$ ]] || continue
+    k=$(( 10#${BASH_REMATCH[1]} ))
+    if [ "$k" -le $(( $1 - 2 )) ] && plain_file "$f"; then rm -f -- "$f"; fi   # no tap can take a name that far back
+  done
+}
+# Still holding the lock: its two slots haven't run out. A tap stopped that long (a sleep, SIGSTOP) leaves the roll to a
+# later tap, which may have rolled already, rather than rename a short new log over a full one's place.
+tap_roll_held() {  # slot
+  local now
+  now=$(date +%s) && [[ $now =~ ^[0-9]{1,12}$ ]] && [ $(( 10#$now / TAP_LOCK_SLOT )) -le $(( $1 + 1 )) ]
 }
 tap_log_roll() {
-  local rolled f files
+  local rolled stamp f files slot
   plain_file "$TAP_LOG" && [ $(( $(wc -c < "$TAP_LOG") )) -ge "$TAP_LOG_MAX" ] || return 0
-  tap_roll_lock || return 0
+  slot=$(tap_roll_lock) || return 0
   # again under the lock: another tap may have rolled it a moment ago
   if plain_file "$TAP_LOG" && [ $(( $(wc -c < "$TAP_LOG") )) -ge "$TAP_LOG_MAX" ]; then
-    rolled=$STATE_DIR/taps-rolled-$(date -u +%Y-%m-%dT%H%M%SZ).log
-    if [ ! -e "$rolled" ] && [ ! -L "$rolled" ] && mv -f -- "$TAP_LOG" "$rolled"; then
-      set +f; files=("$STATE_DIR"/taps-rolled-*.log); set -f
-      for f in "${files[@]}"; do
-        if [ "$f" != "$rolled" ] && plain_file "$f"; then rm -f -- "$f"; fi
-      done
+    stamp=$(date -u +%Y-%m-%dT%H%M%SZ) || stamp=''
+    rolled=$STATE_DIR/taps-rolled-$stamp.log
+    # no time, no roll: any other name would be one that log never reads and no roll removes
+    if [[ $stamp =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{6}Z$ ]] && [ ! -e "$rolled" ] && [ ! -L "$rolled" ] &&
+       tap_roll_held "$slot" && mv -f -- "$TAP_LOG" "$rolled"; then
+      # Only a full log's roll removes the others. A tap stopped between its last look at the clock and the mv may have
+      # renamed the new, short log of a tap that rolled meanwhile: the full rolled file stays, and the next roll goes on.
+      if plain_file "$rolled" && [ $(( $(wc -c < "$rolled") )) -ge "$TAP_LOG_MAX" ]; then
+        set +f; files=("$STATE_DIR"/$TAP_ROLLED_GLOB); set -f
+        for f in "${files[@]}"; do
+          if [ "$f" != "$rolled" ] && plain_file "$f"; then rm -f -- "$f"; fi
+        done
+      fi
     fi
   fi
-  rm -f -- "$TAP_ROLL_LOCK"
+  tap_roll_unlock "$slot"
+}
+# The line goes only to a missing or regular file. A roll moves the log from one to the other, so a look that finds
+# neither looks again: another tap may have rolled it, or started the new one, between two looks.
+tap_log_writable() {
+  local _
+  for _ in 1 2 3; do
+    plain_file "$TAP_LOG" && return 0
+    [ -e "$TAP_LOG" ] || [ -L "$TAP_LOG" ] || return 0
+  done
+  return 1
 }
 tap_log_write() {  # exit code
   local id=- fp=- addr word now
@@ -1794,7 +1833,7 @@ tap_log_write() {  # exit code
   now=$(date -u +%Y-%m-%dT%H:%M:%SZ) || return 0
   [ -d "$STATE_DIR" ] || { mkdir -p "$STATE_DIR" && chmod 700 "$STATE_DIR"; } || return 0
   tap_log_roll
-  if [ ! -e "$TAP_LOG" ] && [ ! -L "$TAP_LOG" ] || plain_file "$TAP_LOG"; then
+  if tap_log_writable; then
     printf '%s %s %s %s %s %s\n' "$now" "$tap_verb" "$id" "$fp" "$word" "$addr" >> "$TAP_LOG"   # one short write: two taps leave two whole lines
   fi
 }
@@ -1815,7 +1854,7 @@ tap_logged() {  # the EXIT trap: the tap keeps its own exit code
 verb_log() {
   local n=${1-20} f rolled='' files out
   [[ $n =~ ^[1-9][0-9]{0,8}$ ]] || refuse "log takes: [n], a whole number above zero"
-  set +f; files=("$STATE_DIR"/taps-rolled-*.log); set -f
+  set +f; files=("$STATE_DIR"/$TAP_ROLLED_GLOB); set -f
   for f in "${files[@]}"; do if plain_file "$f"; then rolled=$f; fi; done   # the names sort by time
   out=$( { if [ -n "$rolled" ]; then cat -- "$rolled"; fi; if plain_file "$TAP_LOG"; then cat -- "$TAP_LOG"; fi; } | tr -d '\000-\010\013-\037\177' | tail -n "$n")   # no control bytes, as result shows output
   if [ -z "$out" ]; then echo "no taps logged yet"; else printf '%s\n' "$out"; fi
