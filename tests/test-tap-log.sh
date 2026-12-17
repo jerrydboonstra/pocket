@@ -166,6 +166,53 @@ check "a log that can't be written: no error on stderr" "$(tap off 2>&1 >/dev/nu
 check "a log that can't be written: unchanged" "$(lines)" "$before"
 chmod 600 "$LOG"
 
+# ---- a log others can read: made private before the line goes in ----
+chmod 644 "$LOG"
+check "a log others can read: on still works" "$(rc_of tap on)" 0
+check "a log others can read: made private, then the line written" "$(ls -l "$LOG" | cut -c1-10):$(lastf)" "-rw-------:on - - on $ADDR"
+chmod 606 "$LOG"
+check "a log others can write: made private, then the line written" "$(newer tap off):$(ls -l "$LOG" | cut -c1-10)" "1:-rw-------"
+chmod 444 "$LOG"; before=$(lines)
+check "a read-only log others can read: made private, still read-only" "$(rc_of tap off):$(ls -l "$LOG" | cut -c1-10):$(lines)" "0:-r--------:$before"
+chmod 600 "$LOG"
+# a log pocket can't make private (chmod fails): the line is skipped, and the tap does exactly what it would have
+mkdir -p "$T/nochmod"
+cat > "$T/nochmod/chmod" <<'CHMOD'
+#!/bin/bash
+# chmod, failing for the tap log
+case " $* " in *taps.log*) exit 1 ;; esac
+exec /bin/chmod "$@"
+CHMOD
+/bin/chmod +x "$T/nochmod/chmod"
+chmod 644 "$LOG"; before=$(lines)
+check "a log pocket can't make private: off still works, nothing on stderr" "$(PATH="$T/nochmod:$PATH" tap off 2>&1 >/dev/null; echo "rc=$?")" "rc=0"
+check "a log pocket can't make private: no line written" "$(lines)" "$before"
+chmod 600 "$LOG"; before=$(lines)
+check "a private log whose chmod would fail (append-only): the line is written" "$(PATH="$T/nochmod:$PATH" newer tap off)" 1
+# a chmod that says 0 but changes nothing (a file system that ignores modes): the line is skipped
+mkdir -p "$T/noopchmod"
+cat > "$T/noopchmod/chmod" <<'CHMOD'
+#!/bin/bash
+# chmod, doing nothing for the tap log but saying it did
+case " $* " in *taps.log*) exit 0 ;; esac
+exec /bin/chmod "$@"
+CHMOD
+/bin/chmod +x "$T/noopchmod/chmod"
+chmod 644 "$LOG"; before=$(lines)
+check "a chmod that changes nothing: off still works" "$(PATH="$T/noopchmod:$PATH" rc_of tap off)" 0
+check "a chmod that changes nothing: no line written" "$(lines)" "$before"
+chmod 600 "$LOG"
+# a log that isn't yours (test -O stubbed, as tests/unit-state-dir.sh does): the line is skipped
+notmine() (
+  STATE_DIR=$T/notmine RUN_DIR=$T/notmine/run TAP_LOG=$T/notmine/taps.log
+  rm -rf "$STATE_DIR"; mkdir -p "$STATE_DIR"; printf 'an old line\n' > "$TAP_LOG"
+  eval "$(sed -n '/^# ---- the tap log/,/^# log \[n\]/p' "$pocket")"
+  test() { if [ "$1" = -O ]; then return 1; fi; builtin test "$@"; }
+  tap_verb=on tap_word=on SSH_CLIENT="$ADDR 50022 22" tap_log_write 0 > /dev/null 2>&1
+  cat "$TAP_LOG"
+)
+check "a log that isn't yours: no line written" "$(notmine)" "an old line"
+
 # ---- pocket log ----
 check "log: the last 20 by default, newest last" "$("$pocket" log | wc -l | tr -d ' '):$("$pocket" log | tail -n 1)" "20:$(last)"
 check "log 3: the last 3" "$("$pocket" log 3)" "$(tail -n 3 "$LOG")"
@@ -203,9 +250,11 @@ printf 'mine-1\n' > "$T/state/taps-rolled-mine.log"
 printf 'mine-2\n' > "$T/state/taps-rolled-2000-01-01T000000Z-copy.log"
 check "log reads only a rolled file pocket named" "$("$pocket" log 100000 | grep -c mine)" 0
 cp "$T/state/$rolled" "$LOG"
+chmod 644 "$LOG"   # a full log others can read
 sleep 1   # a new name for the next roll
 tap on > /dev/null
 check "a second roll keeps only the newest rolled file" "$(rolled_n)" 1
+check "a full log others could read is rolled private" "$(ls -l "$T/state/$(cd "$T/state" && ls | grep -E "$ROLLED_RE")" | cut -c1-10)" "-rw-------"
 check "the 2000 file is gone" "$([ -e "$T/state/taps-rolled-2000-01-01T000000Z.log" ] && echo kept || echo gone)" gone
 check "a roll keeps a taps-rolled-mine.log you made" "$(cat "$T/state/taps-rolled-mine.log" 2>/dev/null)" mine-1
 check "a roll keeps a taps-rolled-<time>-copy.log you made" "$(cat "$T/state/taps-rolled-2000-01-01T000000Z-copy.log" 2>/dev/null)" mine-2
@@ -269,22 +318,57 @@ fi
 kill "$lockfifo_pid" 2>/dev/null; wait "$lockfifo_pid" 2>/dev/null
 free_locks
 # a lock a crash left behind doesn't stop rolling for good: four minutes on, the same locks are in nobody's way. A temp
-# file a tap killed while taking the lock left (taps.roll.<slot>.XXXXXX) goes then too.
+# file a tap killed while taking the lock left (taps.roll.<slot>.tmp.XXXXXX) goes then too. Nothing else goes: a file
+# whose name only looks like pocket's, a file that isn't empty, a symlink or a directory stays.
 hold_locks touch
-: > "$T/state/taps.roll.$(slot).Ab12Cd"
+: > "$T/state/taps.roll.$(slot).tmp.Ab12Cd"
+oldslot=$(( $(slot) - 5 ))
+printf 'my backup\n' > "$T/state/taps.roll.20261217.backup"
+: > "$T/state/taps.roll.20261217.bkup01"
+printf 'mine\n' > "$T/state/taps.roll.$oldslot.lock"
+printf 'mine\n' > "$T/state/taps.roll.$oldslot.tmp.Xy34Zw"
+: > "$T/link-target"; ln -s "$T/link-target" "$T/state/taps.roll.$(( oldslot - 1 )).lock"
+ln -s "$T/link-target" "$T/state/taps.roll.$(( oldslot - 1 )).tmp.Pq56Rs"
+mkdir "$T/state/taps.roll.$(( oldslot - 2 )).lock"
 mkdir -p "$T/later"
 printf '#!/bin/bash\n# date, four minutes on\nif [ "$*" = +%%s ]; then echo $(( $(/bin/date +%%s) + 240 )); else exec /bin/date "$@"; fi\n' > "$T/later/date"
 chmod +x "$T/later/date"
 sleep 1   # a new name: two rolls in one second would share it
 PATH="$T/later:$PATH" tap on > /dev/null
 check "a crash's roll lock, four minutes on: the log rolls" "$(lines):$(lastf)" "1:on - - on $ADDR"
-check "a crash's roll lock, four minutes on: the old locks are gone" "$(cd "$T/state" && ls | grep -c '^taps\.roll\..*\.lock$')" 0
+check "a crash's roll lock, four minutes on: the old locks are gone" "$(cd "$T/state" && ls | grep -E '^taps\.roll\.[0-9]+\.lock$' | grep -vcE "^taps\.roll\.($oldslot|$(( oldslot - 1 ))|$(( oldslot - 2 )))\.lock$")" 0
 check "a crash's temp file, four minutes on: gone" "$(ls "$T/state" | grep -c '\.Ab12Cd$')" 0
+check "the lock cleanup keeps a taps.roll.20261217.backup of yours" "$(cat "$T/state/taps.roll.20261217.backup" 2>/dev/null)" "my backup"
+check "the lock cleanup keeps an empty taps.roll.<n>.<six letters> of yours" "$([ -f "$T/state/taps.roll.20261217.bkup01" ] && echo kept || echo gone)" kept
+check "the lock cleanup keeps a lock-named file that isn't empty" "$(cat "$T/state/taps.roll.$oldslot.lock" 2>/dev/null)" mine
+check "the lock cleanup keeps a temp-named file that isn't empty" "$(cat "$T/state/taps.roll.$oldslot.tmp.Xy34Zw" 2>/dev/null)" mine
+check "the lock cleanup keeps a symlink at a lock name, and its empty target" "$([ -L "$T/state/taps.roll.$(( oldslot - 1 )).lock" ] && echo kept || echo gone):$([ -f "$T/link-target" ] && echo kept || echo gone)" "kept:kept"
+check "the lock cleanup keeps a symlink at a temp name" "$([ -L "$T/state/taps.roll.$(( oldslot - 1 )).tmp.Pq56Rs" ] && echo kept || echo gone)" kept
+check "the lock cleanup keeps a directory at a lock name" "$([ -d "$T/state/taps.roll.$(( oldslot - 2 )).lock" ] && echo kept || echo gone)" kept
+rmdir "$T/state/taps.roll.$(( oldslot - 2 )).lock"
+rm -f "$T"/state/taps.roll.20261217.* "$T/state/taps.roll.$oldslot.tmp.Xy34Zw" "$T/state/taps.roll.$(( oldslot - 1 )).tmp.Pq56Rs"
+free_locks
+# The same, with the temp files a tap really makes: a fake rm on PATH leaves the tap's temp files behind, as a tap killed
+# between mktemp and link would, and a roll four minutes on tidies them away by the name mktemp gave them.
+fill() { awk 'BEGIN { for (i = 1; i <= 3000; i++) printf "2026-01-01T00:00:00Z on - - on 192.0.2.%03d%s\n", i % 256, "-padding-padding-padding-padding-padding-padding-padding" }' > "$LOG"; }
+mkdir -p "$T/keeptmp"
+cat > "$T/keeptmp/rm" <<'RM'
+#!/bin/bash
+# rm, leaving the roll lock's temp files (any taps.roll.* name that isn't a .lock) where they are
+for a in "$@"; do case $a in */taps.roll.*.lock) ;; */taps.roll.*) exit 0 ;; esac; done
+exec /bin/rm "$@"
+RM
+chmod +x "$T/keeptmp/rm"
+fill; sleep 1   # a new name for this roll
+PATH="$T/keeptmp:$PATH" tap on > /dev/null 2>&1
+check "a tap's own temp files, left behind: there" "$(( $(ls "$T/state" | grep '^taps\.roll\.' | grep -vc '\.lock$') >= 2 ))" 1
+fill; sleep 1
+PATH="$T/later:$PATH" tap on > /dev/null 2>&1
+check "a tap's own temp files, four minutes on: gone" "$(ls "$T/state" | grep -c '^taps\.roll\.')" 0
 free_locks
 
 # both of the lock's names count: a tap that finds only the next minute's taken (another tap took it at the end of this
 # minute, with the one after) doesn't roll. Holding the next two keeps this true across a minute tick.
-fill() { awk 'BEGIN { for (i = 1; i <= 3000; i++) printf "2026-01-01T00:00:00Z on - - on 192.0.2.%03d%s\n", i % 256, "-padding-padding-padding-padding-padding-padding-padding" }' > "$LOG"; }
 was=$(cd "$T/state" && ls | grep -E "$ROLLED_RE"); fill; big=$(wc -c < "$LOG" | tr -d ' ')
 s=$(slot); : > "$T/state/taps.roll.$(( s + 1 )).lock"; : > "$T/state/taps.roll.$(( s + 2 )).lock"
 sleep 1   # a roll now would get a new name, so "no roll" below can tell
@@ -308,22 +392,20 @@ check "no time for the rolled name: nothing renamed, nothing removed" "$(cd "$T/
 check "no time for the rolled name: the line goes on the end of taps.log" "$(( $(wc -c < "$LOG") > big )):$(lastf)" "1:on - - on $ADDR"
 check "no time for the rolled name: its locks are gone" "$(cd "$T/state" && ls | grep -c '^taps\.roll\..*\.lock$')" 0
 
-# A tap stopped just before its rename, while another tap rolled the full log and started a new one, renames that new,
-# short log: it must not delete the full rolled file for it. A fake date on PATH plays the other tap at the stopped tap's
-# last look at the clock (its second `date +%s`).
+# A tap stopped under the lock, after its size check, while another tap rolled the full log and started a new one,
+# renames that new, short log. The other tap's full rolled file is then in its list of files to remove: only a full
+# log's roll removes the others, so it stays. A fake date on PATH plays the other tap when the stopped tap asks for the
+# rolled file's name, which comes before the list.
 rm -f "$T"/state/taps-rolled-*; fill
 mkdir -p "$T/late"
 cat > "$T/late/date" <<'DATE'
 #!/bin/bash
-# date: at the second +%s, another tap rolls the full log and starts a new one
+# date: at the call for the rolled file's name, another tap rolls the full log and starts a new one
 d=${0%/*}
-if [ "$*" = +%s ]; then
-  if [ -e "$d/first" ] && [ ! -e "$d/rolled" ]; then
-    : > "$d/rolled"
-    mv "$POCKET_STATE_DIR/taps.log" "$POCKET_STATE_DIR/taps-rolled-2099-01-01T000000Z.log"
-    printf '2026-01-01T00:00:00Z on - - on 192.0.2.1\n' > "$POCKET_STATE_DIR/taps.log"
-  fi
-  : > "$d/first"
+if [ "$*" = '-u +%Y-%m-%dT%H%M%SZ' ] && [ ! -e "$d/rolled" ]; then
+  : > "$d/rolled"
+  mv "$POCKET_STATE_DIR/taps.log" "$POCKET_STATE_DIR/taps-rolled-2099-01-01T000000Z.log"
+  printf '2026-01-01T00:00:00Z on - - on 192.0.2.1\n' > "$POCKET_STATE_DIR/taps.log"
 fi
 exec /bin/date "$@"
 DATE
@@ -333,6 +415,32 @@ PATH="$T/late:$PATH" tap "skip 0badc0de" > /dev/null 2>&1
 check "a stopped tap's late roll: the other tap ran" "$([ -e "$T/late/rolled" ] && echo yes || echo no)" yes
 check "a stopped tap's late roll: the full rolled file is kept" "$(wc -l < "$T/state/taps-rolled-2099-01-01T000000Z.log" 2>/dev/null | tr -d ' ')" 3000
 check "a stopped tap's late roll: its line is written" "$(lastf)" "skip 0badc0de - no-entry $ADDR"
+rm -f "$T"/state/taps-rolled-*
+# A tap stopped after its rename, before it removes the older rolled files, while another tap rolls: the newer rolled
+# file the other tap made must stay. A fake wc on PATH plays the other tap at the stopped tap's first wc after its rename
+# (taps.log gone, a rolled file there). The other tap's clock reads four minutes on, so the stopped tap's locks have run
+# out for it, as they would have.
+free_locks; fill
+mkdir -p "$T/paused"
+cat > "$T/paused/wc" <<'WC'
+#!/bin/bash
+# wc: once the tap has renamed taps.log, another tap fills a new one and rolls it
+d=${0%/*} s=$POCKET_STATE_DIR
+if [ ! -e "$d/fired" ] && [ ! -e "$s/taps.log" ] && ls "$s" | grep -q '^taps-rolled-'; then
+  : > "$d/fired"
+  sleep 1   # the other tap's rolled file gets a later name
+  awk 'BEGIN { for (i = 1; i <= 3000; i++) printf "2026-01-01T00:00:00Z on - - on 192.0.2.%03d%s\n", i % 256, "-other-tap-padding-padding-padding-padding-padding-padding" }' > "$s/taps.log"
+  PATH=$OTHER_PATH SSH_ORIGINAL_COMMAND=on SSH_CLIENT="203.0.113.9 50022 22" "$OTHER_POCKET" --door > /dev/null 2>&1 < /dev/null
+fi
+PATH=$OTHER_PATH
+exec wc "$@"
+WC
+chmod +x "$T/paused/wc"
+OTHER_PATH="$T/later:$PATH" OTHER_POCKET=$pocket PATH="$T/paused:$PATH" tap "skip 0badc0de" > /dev/null 2>&1
+check "a tap stopped after its rename: the other tap rolled meanwhile" "$([ -e "$T/paused/fired" ] && echo yes || echo no)" yes
+check "a tap stopped after its rename: the other tap's newer rolled file is kept" "$(cat "$T"/state/taps-rolled-*.log 2>/dev/null | grep -c other-tap)" 3000
+check "a tap stopped after its rename: one rolled file" "$(rolled_n)" 1
+check "a tap stopped after its rename: both lines are in taps.log" "$(cut -d' ' -f2- "$LOG" | tr '\n' '|')" "on - - on $ADDR|skip 0badc0de - no-entry $ADDR|"
 rm -f "$T"/state/taps-rolled-*
 fill; tap on > /dev/null   # one rolled file again, for the tests below
 free_locks

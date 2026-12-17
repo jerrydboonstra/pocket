@@ -1626,7 +1626,8 @@ verb_result_wait() {  # id [seconds]
 # the first field of SSH_CLIENT, with `-` for a field that doesn't apply or isn't valid: nothing the device sends is written
 # unchecked, and no command text or output. One EXIT trap writes it, so every refusal is covered; run writes its line
 # itself, just before the command starts, and drops the trap. A tap never fails or waits because of the log: it writes
-# only to a missing or regular file, ignores a failed write, and leaves a roll another tap holds to a later tap. Past
+# only to a missing file or a regular one that is yours and that it has made private (mode bits only, not ACLs), ignores
+# a failed write, and leaves a roll another tap holds to a later tap. Past
 # TAP_LOG_MAX bytes the log is renamed taps-rolled-<UTC time>.log, and older rolled files are removed. It is a record, not
 # proof: anything running as you can edit it.
 TAP_LOG_MAX=262144     # bytes
@@ -1650,15 +1651,33 @@ tap_outcome() {  # exit code; prints the outcome word. A word the tap set wins; 
   esac
 }
 plain_file() { [ -f "$1" ] && [ ! -L "$1" ]; }
+# taps.log is yours and no one else's: owned by you (test -O, which tests can stub), and its mode, as ls shows it, has
+# nothing for the group or others. If it has, chmod takes those bits off and the mode is looked at again: chmod's exit
+# code alone isn't trusted, as a file system that ignores modes says 0 and an append-only file fails even when private.
+# A log pocket can't make private gets no line, and isn't rolled.
+tap_log_mode_private() {  # -???------ (a trailing @, + or . for extended attributes, an ACL or a security context is fine)
+  local mode
+  mode=$(ls -ld -- "$TAP_LOG" 2>/dev/null) || return 1
+  case $mode in -???------*) return 0 ;; esac
+  return 1
+}
+tap_log_private() {
+  plain_file "$TAP_LOG" && test -O "$TAP_LOG" || return 1
+  tap_log_mode_private && return 0
+  chmod -- go-rwx "$TAP_LOG" 2>/dev/null   # its exit code doesn't say: the look after does
+  tap_log_mode_private
+}
 # The roll lock is taps.roll.<slot>.lock, a slot being TAP_LOCK_SLOT seconds of the clock, and a roll holds two: its own
 # slot's and the next's. Any two taps whose clocks read within a slot of each other want the same name, and link gives
 # it to one. No tap removes a lock to get past it: a crash's locks just stop being in the way two slots later, and each
 # roll tidies away those named two or more slots before its own, which no tap can take any more, along with temp files
-# a killed tap left. Each is published with a hard link, as take_lock's ending lock is: link never opens its target, so a
-# FIFO, directory or symlink already there makes it fail at once, where noclobber's create would open a FIFO and wait.
+# a killed tap left: only names in exactly the form a tap makes (taps.roll.<slot>.lock, taps.roll.<slot>.tmp.XXXXXX),
+# and only empty regular files, never a symlink, so a file of yours that looks like one stays. Each lock is published
+# with a hard link, as take_lock's ending lock is: link never opens its target, so a FIFO, directory or symlink already
+# there makes it fail at once, where noclobber's create would open a FIFO and wait.
 tap_roll_take() {  # slot
   local tmp rc=1
-  tmp=$(mktemp "$STATE_DIR/taps.roll.$1.XXXXXX") || return 1   # the slot in its name, so a killed tap's is tidied too
+  tmp=$(mktemp "$STATE_DIR/taps.roll.$1.tmp.XXXXXX") || return 1   # the slot in its name, so a killed tap's is tidied too
   if link "$tmp" "$STATE_DIR/taps.roll.$1.lock" 2>/dev/null; then rc=0; fi
   rm -f -- "$tmp"
   return "$rc"
@@ -1669,17 +1688,18 @@ tap_roll_lock() {  # prints the slot when this tap holds the roll lock; never wa
   slot=$(( 10#$now / TAP_LOCK_SLOT ))
   tap_roll_take "$slot" || return 1
   if tap_roll_take $(( slot + 1 )); then echo "$slot"; return 0; fi
-  rm -f -- "$STATE_DIR/taps.roll.$slot.lock"   # this tap's own: it just made it
+  tap_roll_rm "$STATE_DIR/taps.roll.$slot.lock"   # this tap's own: it just made it
   return 1
 }
+tap_roll_rm() { if plain_file "$1" && [ ! -s "$1" ]; then rm -f -- "$1"; fi; }   # a lock or temp file is empty
 tap_roll_unlock() {  # slot: drops this tap's two locks, and any lock or temp file left two or more slots back
   local f k files
-  rm -f -- "$STATE_DIR/taps.roll.$1.lock" "$STATE_DIR/taps.roll.$(( $1 + 1 )).lock"
+  tap_roll_rm "$STATE_DIR/taps.roll.$1.lock"; tap_roll_rm "$STATE_DIR/taps.roll.$(( $1 + 1 )).lock"
   set +f; files=("$STATE_DIR"/taps.roll.[0-9]*); set -f
   for f in "${files[@]}"; do
-    [[ ${f##*/} =~ ^taps\.roll\.([0-9]{1,11})\.(lock|[A-Za-z0-9]{6})$ ]] || continue
+    [[ ${f##*/} =~ ^taps\.roll\.(0|[1-9][0-9]{0,10})\.(lock|tmp\.[A-Za-z0-9]{6})$ ]] || continue
     k=$(( 10#${BASH_REMATCH[1]} ))
-    if [ "$k" -le $(( $1 - 2 )) ] && plain_file "$f"; then rm -f -- "$f"; fi   # no tap can take a name that far back
+    if [ "$k" -le $(( $1 - 2 )) ]; then tap_roll_rm "$f"; fi   # no tap can take a name that far back
   done
 }
 # Still holding the lock: its two slots haven't run out. A tap stopped that long (a sleep, SIGSTOP) leaves the roll to a
@@ -1696,13 +1716,15 @@ tap_log_roll() {
   if plain_file "$TAP_LOG" && [ $(( $(wc -c < "$TAP_LOG") )) -ge "$TAP_LOG_MAX" ]; then
     stamp=$(date -u +%Y-%m-%dT%H%M%SZ) || stamp=''
     rolled=$STATE_DIR/taps-rolled-$stamp.log
+    # The rolled files this roll removes are chosen now, before the rename: one that another tap rolls while this one
+    # is stopped after its rename is never in the list.
+    set +f; files=("$STATE_DIR"/$TAP_ROLLED_GLOB); set -f
     # no time, no roll: any other name would be one that log never reads and no roll removes
     if [[ $stamp =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{6}Z$ ]] && [ ! -e "$rolled" ] && [ ! -L "$rolled" ] &&
-       tap_roll_held "$slot" && mv -f -- "$TAP_LOG" "$rolled"; then
-      # Only a full log's roll removes the others. A tap stopped between its last look at the clock and the mv may have
-      # renamed the new, short log of a tap that rolled meanwhile: the full rolled file stays, and the next roll goes on.
+       tap_log_private && tap_roll_held "$slot" && mv -f -- "$TAP_LOG" "$rolled"; then
+      # Only a full log's roll removes the others, a second guard beside the list: a tap stopped between its last look at
+      # the clock and the mv may have renamed the new, short log of a tap that rolled meanwhile.
       if plain_file "$rolled" && [ $(( $(wc -c < "$rolled") )) -ge "$TAP_LOG_MAX" ]; then
-        set +f; files=("$STATE_DIR"/$TAP_ROLLED_GLOB); set -f
         for f in "${files[@]}"; do
           if [ "$f" != "$rolled" ] && plain_file "$f"; then rm -f -- "$f"; fi
         done
@@ -1711,13 +1733,15 @@ tap_log_roll() {
   fi
   tap_roll_unlock "$slot"
 }
-# The line goes only to a missing or regular file. A roll moves the log from one to the other, so a look that finds
-# neither looks again: another tap may have rolled it, or started the new one, between two looks.
+# The line goes only to a missing file (>> makes it under umask 077) or a regular file pocket has made private. A roll
+# moves the log from one to the other, so a look that finds neither looks again: another tap may have rolled it, or
+# started the new one, between two looks.
 tap_log_writable() {
   local _
   for _ in 1 2 3; do
-    plain_file "$TAP_LOG" && return 0
-    [ -e "$TAP_LOG" ] || [ -L "$TAP_LOG" ] || return 0
+    if plain_file "$TAP_LOG"; then tap_log_private && return 0
+    elif [ ! -e "$TAP_LOG" ] && [ ! -L "$TAP_LOG" ]; then return 0
+    fi
   done
   return 1
 }
