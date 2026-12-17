@@ -57,7 +57,7 @@ CMD
 
 - **The value is a session name only:** letters, digits and `. _ : @ -`, at most 80, starting with a letter or digit. It is never a command.
 - **The message is pocket's:** `pocket <id> (<item>): <ending>, exit <code>`. `<ending>` is `done`, `failed`, `skipped`, `withdrawn`, `superseded`, `refused`, `expired` or `cut-short`; `unknown` for a status pocket doesn't know. These are endings, not the `status` words of `pocket result`.
-- **How it reaches the session is the user's setting** (`tell_command` in the pocket config). With none, pocket appends the message to `tells.log` in its state folder, and only whatever reads that file delivers it. You can't change either.
+- **How it reaches the session is the user's setting** (`tell_command` in the pocket config). With none, pocket appends the message to `tells.log` in its state folder, and only whatever reads that file delivers it. You can't change either. So unless the user has told you these messages reach you, also wait as in "Waiting for a result" below.
 - **Result:** `pocket result <id>` then has a `when-done:` line that says what happened to it. A failing delivery changes nothing else about the entry.
 - **After a restart:** if the computer restarted before the entry finished, pocket tells the session at your next `pocket ask` or `pocket result` after the entry finishes, if the entry was queued less than about 28 hours before.
 
@@ -125,7 +125,7 @@ It prints `What:`, `Why:` and `Do:` lines (`What:` ends with the outcome; a refu
 - `running`: it started and no end is recorded. Past its latest end the `Do:` line says it is not known whether the command finished: check its effects with the user before running it again.
 - `done`: it ran and exited 0. Read the output, then go on.
 - `failed`: it ran and exited otherwise. Read the output and fix the cause before you queue anything new. When the `Do:` line says it was stopped at the run limit, it is not finished: give the user the command to run from a terminal.
-- `expired`: 4 hours passed with no tap; nothing ran.
+- `expired`: 4 hours passed with no tap; nothing ran. Tell the user, and do not queue it again unasked.
 - `skipped`: the user declined. Do not queue it again unasked.
 - `refused`: the stored text was on the never-queue list when the user tapped; nothing ran.
 - `withdrawn`: the session that queued it took it back; nothing ran.
@@ -135,3 +135,20 @@ It prints `What:`, `Why:` and `Do:` lines (`What:` ends with the outcome; a refu
 After a run the status line is followed by the exit code and the output.
 
 When it shows no run and the user has moved on, check the state the command would have changed before you ask again: they may have run it by hand.
+
+## Waiting for a result
+
+To wait for the tap and the run, instead of reading again and again. Do this even if you gave `--when-done`, unless the user has told you those messages reach you: with no `tell_command` set, pocket only writes the message to `tells.log`, and you never hear. If a message comes for an ending you have already read, ignore it and carry on.
+
+```bash
+pocket result <id> --wait 100
+```
+
+It checks about once a second and prints what `pocket result` prints, once the entry has ended or after about 100 seconds. Your Bash tool gives a call 2 minutes, then stops it or moves it to the background. So always give the number, and run each wait as its own call: no shell loop, and no pipe, which hides the exit code. The exit code says what to do next:
+
+- **124**, status `pending` or `running` (or empty: it was being rewritten): it has not ended yet. Run the same command again.
+- **2** with no status line: pocket refused (no such entry, a wrong argument or a setup problem; stderr says which). Do not just repeat it. Fix a wrong id or argument and wait again; tell the user about a setup problem, or if the id is right and there is still no entry. If stderr says `result takes one id`, this pocket is too old to wait: read `pocket result <id>` later instead.
+- Any other code with no status line: the call did not finish. Read `pocket result <id>` once. That exits 0 whatever the status, so go by the status line: on `pending`, `running` or an empty status, wait again. If the run was cut short, that wait ends within seconds with 125.
+- Any other code, or 124 with another status: it has ended. Act on the status as above. For `done` and `failed` the code is the command's own, so it can be 2, 124 or 125 too. A run stopped at the run limit is recorded as 124, and its `Do:` line says so. Every other status gives 125. A `running` status with 125 was cut short. An empty status with 125 is a damaged record: tell the user.
+
+The loop ends by itself: a pending entry expires after 4 hours, and a run ends by its run limit. If it still shows `pending` or `running` after about 5 hours (180 waits; note the time when you start), stop and tell the user. If you have other work, do it and read the result later instead.
