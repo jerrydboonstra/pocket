@@ -40,6 +40,20 @@ check "the skill is named pocket" "$(grep -x -c 'name: pocket' <<<"$front")" 1
 desc=$(sed -n 's/^description: //p' <<<"$front")
 check "the description is there and under 1,536 characters" "$([ "${#desc}" -gt 0 ] && [ "${#desc}" -lt 1536 ] && echo yes)" yes
 check "the description is plain text a YAML reader takes" "$(grep -c -E '^description: [^\[{>|&*!%@`"'"'"']' <<<"$front"):$(grep -c ': ' <<<"$desc")" "1:0"
+# Waiting for a result: Claude Code's Bash tool gives a call 2 minutes, so the skill teaches a loop of short waits, one
+# call each. Every --wait it shows has a number pocket takes, at most 100, so a call ends well inside 2 minutes (a wait
+# can run up to ~6 s past its number). No code block loops, since a shell loop is one call that runs past 2 minutes.
+check "SKILL.md shows the wait: pocket result <id> --wait 100" "$(grep -c -F -- 'pocket result <id> --wait 100' "$skill")" 1
+check "every --wait in SKILL.md has a number of 100 or less" \
+  "$(grep -o -E -- '--wait( [^[:space:]`]+)?' "$skill" | awk '{ n++ } $2 !~ /^[1-9][0-9]*$/ || $2 + 0 > 100 { bad++ } END { print (n > 0 ? "some" : "none"), bad + 0 }')" "some 0"
+check "no code block in SKILL.md loops" \
+  "$(awk '/^[[:space:]]*```/ { on = !on; next } on && /(^|[;&|({]|then|do|else)[[:space:]]*(while|until|for)[[:space:]]/ { n++ } END { print n + 0 }' "$skill")" 0
+check "SKILL.md: exit 124 with pending or running waits again" \
+  "$(grep -E -- '^- \*\*124\*\*, status `pending` or `running`' "$skill" | grep -c -F 'Run the same command again.')" 1
+check "SKILL.md: a refusal (2), a call with no status line, the 4 hours, the run limit, a stop and a plain read" \
+  "$(for p in '**2** with no status line' 'no status line: the call did not finish' 'expires after 4 hours' 'ends by its run limit' 'stop and tell the user' 'exits 0 whatever the status'; do grep -c -F -- "$p" "$skill"; done | tr '\n' ' ')" "1 1 1 1 1 1 "
+check "SKILL.md: --when-done does not replace the wait, said in both sections" \
+  "$(for p in 'Do this even if you gave `--when-done`' 'these messages reach you, also wait'; do grep -c -F -- "$p" "$skill"; done | tr '\n' ' ')" "1 1 "
 
 heading=$(sed -n 's/^## \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' "$root/CHANGELOG.md" | head -1)
 json() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(eval(sys.argv[2], {"d": d}))' "$@" 2>&1; }
