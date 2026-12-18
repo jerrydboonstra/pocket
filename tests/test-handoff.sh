@@ -142,6 +142,18 @@ check "copy's two text refusals are those sentences" "$(said "copy $e2"; said "c
 k=$(handoff "echo secret")
 chmod u+w "$T/state/run/$k.cmd"; printf 'echo ghp_%s' "$(printf 'a%.0s' $(seq 36))" > "$T/state/run/$k.cmd"; refp "$k"
 check "copy's secret refusal reads as one sentence" "$(said "copy $k")" "pocket: the command text looks like it holds a secret"
+GAP='the command text has a gap wider than 40 columns in a line (a tab counts as 8)'
+wide=$(printf 'echo a%*secho b' 41 '')
+check "a handoff with a wide gap is refused" "$(handoff "$wide" 2>&1 | head -1)" "pocket: ask: $GAP"
+check "a handoff with a folder is refused the same" "$(printf '%s' "$wide" | "$pocket" ask --handoff --cwd "$T" --item run-item --who test:asker --why z 2>&1 | head -1)" "pocket: ask: $GAP"
+g1=$(handoff "echo first"); g2=$(handoff "echo again"); tap "copy $g2" >/dev/null 2>&1
+for g in "$g1" "$g2"; do chmod u+w "$T/state/run/$g.cmd"; printf '%s' "$wide" > "$T/state/run/$g.cmd"; refp "$g"; done
+check "a first copy refuses a wide gap" "$(said "copy $g1")" "pocket: $GAP"
+check "and it is still pending" "$(st "$g1")" pending
+check "a repeat copy refuses it too" "$(said "copy $g2")" "pocket: $GAP"
+check "and it stays handed" "$(st "$g2")" handed
+check "neither copies anything" "$({ tap "copy $g1"; tap "copy $g2"; } 2>/dev/null | wc -c | tr -d ' ')" 0
+check "a handoff still carries a command naming a protected file" "$(handoff "cat ~/.bashrc" | grep -c -E '^[0-9a-f]{8}$')" 1
 check "and copies nothing" "$(tap "copy $k" 2>/dev/null | wc -c | tr -d ' ')" 0
 
 # 9: --cwd stores the quoted prefix before the command, so Full and Copy agree. Pasting it from a different folder

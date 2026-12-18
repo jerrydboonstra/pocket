@@ -114,6 +114,27 @@ check "result drops them the same way" "$("$pocket" result "$id" | sed -n '/^---
 check "result keeps no control byte but newline" "$("$pocket" result "$id" | LC_ALL=C tr -d '\n' | LC_ALL=C grep -c '[[:cntrl:]]')" 0
 id=$(ask $'printf \'x\\ty\\033]0;title\\007\\n\'\n'); h=$(hashof "$id")
 check "Go's result keeps tabs, drops other control bytes" "$(tap "run $id $h" | sed -n '/^--- output$/{n;p;}')" "$(printf 'x\ty]0;title')"
+# what is shown holds no C1 control, direction mark or separator; everything else comes through byte for byte
+id=$(ask $'printf hi\n'); h=$(hashof "$id"); tap "run $id $h" >/dev/null
+shown() { "$pocket" result "$id" | sed -n '1,/^--- output$/d;p'; }
+carded() { tap "full $id" | sed -n '1,/^--- output$/d;p'; }
+# shellcheck disable=SC2059 # the first argument is the format
+same() { cmp -s - <(printf "$1" "$2") && echo exact; }   # format, text
+kept=$'caf\xc3\xa9\t\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x92\xbb \xc2\xa0\xc2\xad\xe2\x80\x80\xe2\x80\xaf\xe2\x81\xa5\xe3\x80\x80end\nsecond re\xc2\xadentry'
+printf '%s' "$kept" > "$T/state/run/$id.out"
+check "result keeps display text byte for byte" "$(shown | same %s "$kept")" exact
+check "the full view keeps display text" "$(carded | same '%s\n' "$kept")" exact
+printf 'a\xc2\x80\xc2\x9f\xd8\x9c\xe2\x80\x8e\xe2\x80\x8fb\n\xe2\x80\xa8\xe2\x80\xae\xe2\x81\xa6\xe2\x81\xa9c\nd\xc2\xc2\x9b\x9be\xc2\x1b\x9bf\xe2\xe2\x80\xae\x80\xaeg\n' > "$T/state/run/$id.out"
+check "result takes out every range and what removal joins up" "$(shown | same '%s\n' $'ab\nc\ndefg')" exact
+check "the full view does the same" "$(carded | same '%s\n' $'ab\nc\ndefg')" exact
+{ printf '\xc2\x80%.0s' {1..499}; printf 'a\xc3\xa9'; } > "$T/state/run/$id.out"
+check "the full view's byte cut leaves no half character" "$(carded | same '%s\n' a)" exact
+{ printf '\xc2\x80%.0s' {1..499}; printf '\xc3\xa9'; } > "$T/state/run/$id.out"
+check "a whole two-byte character at the cut stays" "$(carded | same '%s\n' $'\xc3\xa9')" exact
+{ printf '\xc2\x80%.0s' {1..498}; printf 'a\xe2\x82\xac'; } > "$T/state/run/$id.out"
+check "a whole three-byte character at the cut stays" "$(carded | same '%s\n' $'a\xe2\x82\xac')" exact
+printf 'push: NOT sent (exit 1: a\xc2\x9bb\xe2\x09\x80\xaec)\n' > "$T/state/run/$id.push"
+check "result cleans a push record written earlier" "$("$pocket" result "$id" | grep '^push:')" "push: NOT sent (exit 1: abc)"
 chmod u+w "$T/state/run/$id.cmd"; echo "why-it-was-refused" > "$T/state/run/$id.reason"; echo refused > "$T/state/run/$id.status"
 check "a refused entry's full view gives the reason" "$(tap "full $id" | grep -c -x 'refused: why-it-was-refused')" 1
 
@@ -511,6 +532,38 @@ check "the blank-run text did not run" "$([ -e "$T/ran/bl-evil" ] && echo ran ||
 check "a blank-run refusal is one line for the phone" "$(said "run $bl $blh" | wc -l | tr -d ' '):$(said "run $bl $blh" | grep -c '^verbs:')" 1:0
 check "and it is the blank-run sentence" "$(said "run $bl $blh")" "pocket: the command text has more than 5 blank lines in a row"
 check "a control-character refusal reads as one sentence" "$(said "run $cr $crh2")" "pocket: the command text has a control character other than newline and tab"
+# a gap wider than 40 columns (a tab counts 8) can push the rest of a line off the screen
+GAP='the command text has a gap wider than 40 columns in a line (a tab counts as 8)'
+sp() { printf '%*s' "$1" ''; }
+tabs() { local i; for ((i = 0; i < $1; i++)); do printf '\t'; done; }
+asked() { printf '%s' "$1" | "$pocket" ask --item x --who test:asker --why z 2>&1 | sed -E 's/^[0-9a-f]{8}$/queued/' | grep -v '^pocket: ask: no --does' | head -1; }
+vs=$'\xef\xb8\x8f' vt=$'\xef\xb8\x8e'
+for c in "41 spaces:$(sp 41)" "6 tabs:$(tabs 6)" "41 tabs:$(tabs 41)" "4 tabs and 9 spaces:$(tabs 4)$(sp 9)" "41 spaces split by selectors:$(sp 20)$vs$vt$(sp 20)$vs "; do
+  check "ask refuses a gap of ${c%%:*}" "$(asked "echo a${c#*:}echo b")" "pocket: ask: $GAP"
+done
+check "ask refuses a wide indent on a later line" "$(asked $'echo a\n'"$(sp 41)echo b")" "pocket: ask: $GAP"
+for c in "40 spaces:$(sp 40)" "5 tabs:$(tabs 5)" "4 tabs and 8 spaces:$(tabs 4)$(sp 8)" "40 spaces and selectors:$(sp 20)$vs$vt$(sp 20)$vs"; do
+  check "ask queues a gap of ${c%%:*}" "$(asked "echo a${c#*:}echo b")" queued
+done
+check "ask queues an indented script" "$(asked "$(printf 'if true; then\n'; for i in 1 2 3 4 5 6 7 8; do printf '        echo %s\n' "$i"; done; printf 'fi\n')")" queued
+check "ask queues a lined-up table" "$(asked "$(printf 'echo a%sone\necho bb%stwo\n' "$(sp 20)" "$(sp 19)")")" queued
+for f in why does; do
+  other=(--why z); [ "$f" = does ] || other=()
+  out=$(echo 'echo x' | "$pocket" ask --item x --who test:asker ${other[@]+"${other[@]}"} "--$f" "a$(sp 41)b" 2>&1); rc=$?
+  check "ask refuses a --$f with a wide gap" "$rc $(head -1 <<<"$out")" "2 pocket: ask: --$f has a gap wider than 40 columns (a tab counts as 8)"
+  out=$(echo 'echo x' | "$pocket" ask --item x --who test:asker ${other[@]+"${other[@]}"} "--$f" "a$(sp 40)b" 2>/dev/null); rc=$?
+  check "ask takes a --$f with a gap of 40" "$rc" 0
+  id=$(echo 'echo x' | "$pocket" ask --item x --who test:asker --why plain --does doing 2>/dev/null)
+  chmod u+w "$T/state/run/$id.meta"; { grep -v "^$f " "$T/state/run/$id.meta"; printf '%s a%sFORGED\n' "$f" "$(sp 41)"; } > "$T/meta.gap"; cat "$T/meta.gap" > "$T/state/run/$id.meta"
+  out=$("$pocket" show "$id" 2>&1; tap "card $id" 2>&1)
+  check "a stored --$f with a wide gap is not shown" "$(grep -c FORGED <<<"$out") $(grep -c -F '(a long gap was removed)' <<<"$out" | sed 's/[1-9][0-9]*/some/')" "0 some"
+done
+gp=$(ask "touch $T/ran/gap"); chmod 600 "$T/state/run/$gp.cmd"
+printf 'echo safe%s; touch %s/ran/gap-evil\n' "$(sp 41)" "$T" > "$T/state/run/$gp.cmd"; refp "$gp"
+gph=$(shasum -a 256 < "$T/state/run/$gp.cmd" | cut -d' ' -f1)
+check "run refuses a rewritten entry with a wide gap" "$(said "run $gp $gph")" "pocket: $GAP"
+check "the wide-gap text did not run" "$([ -e "$T/ran/gap-evil" ] && echo ran || echo clean)" clean
+check "and the entry stays pending" "$(cat "$T/state/run/$gp.status")" pending
 wh=$(ask "touch $T/ran/wh"); check "a wrong hash reads as one sentence" "$(said "run $wh $(printf '0%.0s' {1..64})")" "pocket: the hash does not match the text on file"
 chmod u+w "$T/state/run/$wh.meta"; sed 's/^created .*/created soon/' "$T/state/run/$wh.meta" > "$T/meta.nc"; cat "$T/meta.nc" > "$T/state/run/$wh.meta"
 check "an entry with no creation time reads as one sentence" "$(said "run $wh $(hashof "$wh")")" "pocket: the entry has no creation time"

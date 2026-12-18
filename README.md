@@ -10,7 +10,7 @@ A script or an agent queues a command with `pocket ask`. You read the ask on the
 
 **Your phone approves; it can never send a command. [Why it's safe ↓](#why-its-safe)**
 
-**Works with** Apple's Shortcuts app and <a href="https://pushover.net"><img src="assets/pushover-logo.png" alt="" width="20"> Pushover</a>. Pushover carries the link that opens the shortcut at the waiting command: $4.99 once per platform after a 30-day free trial, no subscription ([pricing](https://pushover.net/pricing)). Approvals need it or a notify program.
+**Works with** Apple's Shortcuts app and <a href="https://pushover.net"><img src="assets/pushover-logo.png" alt="" width="20"> Pushover</a>. Pushover's link opens the shortcut at the waiting command. $4.99 once per platform after a 30-day free trial, no subscription ([pricing](https://pushover.net/pricing)). Approvals need it or a notify program.
 
 ## See it work
 
@@ -51,7 +51,7 @@ The shortcut first, then an ask from notification to result, on an iPhone.
 
 **Shortcuts talks to your computer.**
 
-- **No copy and paste:** a shortcut in Apple's Shortcuts app talks to your computer with Run Script Over SSH.
+- **No copy and paste:** Run Script Over SSH.
 - **Fixed commands:** it sends only `card`, `hash`, `full`, `run`, `skip` or `copy`, with the entry id.
 
 ## Why it's safe
@@ -86,21 +86,26 @@ Full list, by permission mode: [Where this holds](docs/where-this-holds.md).
 
 **You need macOS or Linux, bash 3.2+, ssh and an ssh server the device can reach; the shortcut needs a Mac with python3.**
 
-**The `pocket` command,** on each computer the device will reach:
+Install the highest-numbered stable release on each target computer.
 
 ```bash
-git clone https://github.com/jerrydboonstra/pocket
-cd pocket
+git clone --no-checkout https://github.com/jerrydboonstra/pocket &&
+cd pocket &&
+git fetch --tags origin &&
+tags=$(git ls-remote --tags --refs --sort=-v:refname origin) &&
+release=$(awk '$2 ~ /^refs\/tags\/v[0-9]+\.[0-9]+\.[0-9]+$/ { print $1; exit }' <<< "$tags") &&
+test -n "$release" &&
+git checkout --detach "$release" &&
 make install
 ```
 
-Without make, `./install.sh` does the same; `make install FORCE=1` replaces a foreign `phone`. Put `~/.local/bin` on your `PATH` before the first `pocket` command.
+Without make, replace `make install` with `./install.sh` in the block. `make install FORCE=1` replaces a foreign `phone`. Add `~/.local/bin` to `PATH` before running `pocket`.
 
-1. **Make the shortcut:** `mkdir -p ~/.config/pocket`, then list the computer in `~/.config/pocket/hosts`; on a Mac, `pocket shortcut make` makes it. AirDrop it over.
+1. **Make the shortcut:** `mkdir -p ~/.config/pocket`, list computers in `~/.config/pocket/hosts`. On a Mac, run `pocket shortcut make`, then AirDrop it.
 2. **Add the key:** Share Public Key in its SSH action, send it to each computer, `pocket key add` it.
-3. **Turn on notifications:** set `notify=pushover` and the two commands that print your Pushover keys.
+3. **Notifications:** set `notify=pushover` and the two commands that print your Pushover keys.
 
-**The [plugin](docs/install.md), for your Claude Code agent.** The `pocket` command works without it. The plugin teaches a Claude Code session when and how to queue a command, and adds a hint when you are likely on your phone. It needs `pocket` on your `PATH` (run `make install` first).
+**The optional [plugin](docs/install.md), for your Claude Code agent.** It teaches your agent when and how to queue commands, and hints when you're likely on your phone. It needs `pocket` on your `PATH` (run `make install` first).
 
 ```bash
 claude plugin marketplace add jerrydboonstra/pocket
@@ -111,12 +116,12 @@ In a session: `/plugin marketplace add jerrydboonstra/pocket`, then `/plugin ins
 
 ## More
 
-- [Install](docs/install.md): every step, reaching your computer, [upgrading](docs/install.md#upgrade), why it's safe.
-- [Reference](docs/reference.md): the verbs, the config, the never-queue list.
-- [Notifications](docs/notifications.md): `pocket push`, the keys, the notification.
-- [Attach](docs/attach.md): from a notification to a terminal session.
-- [Phone](docs/phone.md): the shortcut, a second device, a Home Screen icon.
-- [Roadmap](docs/roadmap.md): planned work, end-to-end encryption first.
+- [Install](docs/install.md): setup, networking, [upgrading](docs/install.md#upgrade), safety.
+- [Reference](docs/reference.md): verbs, config, never-queue list.
+- [Notifications](docs/notifications.md): `pocket push`, keys, notifications.
+- [Attach](docs/attach.md): open a terminal from a notification.
+- [Phone](docs/phone.md): shortcut, second device, Home Screen icon.
+- [Roadmap](docs/roadmap.md): plans, end-to-end encryption first.
 
 ## The name
 

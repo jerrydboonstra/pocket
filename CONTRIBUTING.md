@@ -9,6 +9,7 @@ Issues and pull requests are welcome.
 - pocket runs on macOS's own bash 3.2 as well as bash 5.
 - Run the tests before you open a pull request, from the root of this repo: `make test`. To see why one failed, run it alone with `bash tests/<name>.sh`.
 - Add a test for each change in behavior, and see it fail before your change. Paste the failing line in the pull request.
+- After addressing review feedback, tap **Re-request review** on the pull request.
 - **When `main` moves:** before a review, rebase and push with `--force-with-lease`. After a review, merge `main` into your branch instead, so the reviewed commits stay as they are.
 - `tests/test.sh` starts a scratch sshd on your computer, and skips that part where it cannot.
 - To report a bug or suggest something, open an issue and fill in the form.
