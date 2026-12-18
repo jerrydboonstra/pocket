@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.0.2 (2026-12-18)
+
+**Your shortcuts:** nothing to do.
+
+### Approving from the phone
+
+- pocket refuses a command, `--why` or `--does` with a gap wider than 40 columns, so the end of a line can't be pushed out of view.
+- The files a queued command may not change now also include Claude Code's settings file, pocket's own settings, SSH keys and their settings, and shell startup files. pocket refuses them at ask and again at Go.
+- A run's kept output, the push record and notification errors drop characters that move the cursor or reorder text.
+
+### Setup
+
+- The install and upgrade steps take the latest release, not the newest code on `main`.
+
 ## 1.0.1 (2026-12-15)
 
 **Your shortcuts:** nothing to do.

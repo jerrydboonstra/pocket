@@ -311,6 +311,41 @@ allowed "echo ~/.claude-backup" ""
 allowed "echo my.claude.txt x.claude docs/claude.md" "my.claude.txt x.claude docs/claude.md"
 allowed "echo docs/.claude" "docs/.claude"
 allowed "echo foo/.claudex a/.claude.bak" "foo/.claudex a/.claude.bak"
+# 5b: the other files in the home folder that decide what later commands may do
+tl=\~   # the tilde as text, in the reasons below
+# shellcheck disable=SC2088,SC2016 # the tilde and the variables are the text under test
+for f in .claude.json .config/pocket .ssh/config .bashrc; do
+  for spelled in "$f" "./$f" "x/../$f" "~/$f" "~+/$f" "~someone/$f" "\$HOME/$f" "\${HOME}/$f" "$HOME/$f" "~//$f" "~/'$f'" "~/\"$f\""; do
+    refused "~/$f" "cat $spelled"
+  done
+done
+for f in .claude.json .config/pocket .ssh/authorized_keys .ssh/authorized_keys2 .ssh/rc .ssh/environment .ssh/config \
+         .zshenv .zprofile .zshrc .zlogin .zlogout .bashrc .bash_profile .bash_login .bash_logout .profile; do
+  refused "$tl/$f" "echo x >> ~/$f"
+done
+refused "$tl/.claude.json" "cp ~/.claude.json.backup /tmp/x"
+refused "$tl/.config/pocket" "ls ~/.config/pocket/deny"
+refused "$tl/.config/pocket" "ls ~/.config/./pocket"
+refused "$tl/.config/pocket" "ls ~/.config//pocket"
+refused "$tl/.ssh/config" "cat ~/.ssh//config"
+refused "$tl/.bashrc" $'cat \x7e/.bas\\\nhrc'
+refused "$tl/.bashrc" 'cat ~/.bas\hrc'
+refused "$tl/.profile" "echo x >> .profile"
+refused "$tl/.profile" 'echo x >> \.profile'
+refused "$tl/.profile" 'echo x >> .pro\file'
+# a home path holding characters a pattern would read as its own is still matched as written
+odd="$T/o+(d)[1]"; mkdir -p "$odd"
+out=$(printf 'cat %s/.bashrc' "$odd" | HOME=$odd "$pocket" ask --item deny-item --who test:asker --why testing 2>&1)
+check "ask refuses a protected file under such a home path" "$out" "refused: ~/.bashrc"
+# shellcheck disable=SC2088 # the tilde is the text under test
+for spelled in "./.profile" "~+/.profile" "~someone/.profile" "\$HOME/.profile" "~/'.profile'"; do
+  refused "~/.profile" "cat $spelled"
+done
+for ok in 'ssh -i ~/.ssh/id_ed25519 host true' 'cat docs/.bashrc.example' 'ls ~/.config' 'cat notes.profile' \
+          'grep -r profile src' 'cat ~/.config/pocketbook/x' 'cat docs/.profile' "jq '.profile' data.json" \
+          'jq -r ".profile.name" x.json' 'cat ~/.ssh/config.d/x' 'cat ~/.bashrc.example'; do
+  queued "$ok"
+done
 # 6: op needs the Mac
 refused "needs the Mac" "op read x"
 refused "needs the Mac" "echo \$(op read x)"
@@ -463,6 +498,10 @@ recheck "delete of main" "git push --delete origin main; touch $T/ran/r2"
 recheck "recursive rm outside scratch" "rm -rf $T/ran; touch $T/ran/r3"
 recheck "sudo" "sudo true; touch $T/ran/r4"
 recheck "~/.claude" "ls ~/.claude; touch $T/ran/r5"
+recheck "$tl/.claude.json" "ls ~/.claude.json; touch $T/ran/r10"
+recheck "$tl/.config/pocket" "ls ~/.config/pocket; touch $T/ran/r11"
+recheck "$tl/.ssh/config" "ls ~/.ssh/config; touch $T/ran/r12"
+recheck "$tl/.bashrc" "ls ~/.bashrc; touch $T/ran/r13"
 recheck "needs the Mac" "op read x; touch $T/ran/r6"
 recheck "global deny list: mkfs:*" "mkfs /dev/sdz; touch $T/ran/r7"
 recheck "recursive rm outside scratch" "RM -Rf $T/ran; touch $T/ran/r9"

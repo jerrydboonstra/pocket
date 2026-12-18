@@ -166,12 +166,15 @@ verb_where() {
 need_id() { [[ $1 =~ ^[0-9a-f]{8}$ ]] || refuse_tap "not an id"; }
 need_hash() { [[ $1 =~ ^[0-9a-f]{64}$ ]] || refuse_tap "not a hash"; }
 HIDDEN='(hidden characters removed)'
+GAPPED='(a long gap was removed)'
 # does and why are shown on the card above the command, so a stored one holding a hidden character (queued before this
 # check, or edited on disk) is replaced where it is read, and no printer can miss it.
 meta_get() {
   local v
   v=$(sed -n "s/^$2 //p" "$RUN_DIR/$1.meta" | head -1)
-  case $2 in why|does) ! hidden_chars "$v" || v=$HIDDEN ;; esac
+  case $2 in why|does)
+    if hidden_chars "$v"; then v=$HIDDEN; elif printf '%s' "$v" | gap_problem >/dev/null; then v=$GAPPED; fi ;;
+  esac
   [ -z "$v" ] || printf '%s\n' "$v"
 }
 withdrawn_text() { local v; v=$(cat -- "$RUN_DIR/$1.withdrawn"); ! hidden_chars "$v" || v=$HIDDEN; printf '%s' "$v"; }
@@ -396,6 +399,12 @@ text_problem() {  # reads the text on stdin; prints the reason and returns 0 whe
 blank_run_problem() {  # same, for runs of blank lines
   # U+FE0E and U+FE0F are allowed (hidden_chars) and draw as nothing alone, so they count as blank here
   LC_ALL=C awk 'BEGIN{n=0} {l=$0; gsub(/\357\270\216|\357\270\217/,"",l)} l ~ /^[ \t]*$/ {n++; if (n>5) bad=1; next} {n=0} END{exit bad?0:1}' && { echo "the command text has more than 5 blank lines in a row"; return 0; }
+  return 1
+}
+
+gap_problem() {  # same, for a gap inside a line: it can push what follows out of a narrow view
+  # a column count: a tab is 8, a space 1; U+FE0E and U+FE0F draw as nothing, so they neither count nor break a gap
+  LC_ALL=C awk '{gsub(/\357\270\216|\357\270\217/,""); while (match($0,/[ \t]+/)) {r=substr($0,RSTART,RLENGTH); w=RLENGTH; w+=7*gsub(/\t/,"",r); if (w>40) bad=1; $0=substr($0,RSTART+RLENGTH)}} END{exit bad?0:1}' && { echo "the command text has a gap wider than 40 columns in a line (a tab counts as 8)"; return 0; }
   return 1
 }
 
@@ -745,13 +754,28 @@ deny_problem() {  # reads the text on stdin; prints the reason and returns 0 whe
   [[ $whole != *'#'* && $t != *'<<'* ]] || t=$t$'\n'$(join_tails "$whole")
   s=$t
   for c in "'" '"' '\'; do s=${s//"$c"/}; done
-  home_re=${HOME//./\\.}
-  # .claude as a path component: a run starts in the home folder, so a relative .claude, ./.claude or x/../.claude is
-  # ~/.claude too, and so is ~+/.claude or ~<user>/.claude. A project's own .claude folder is refused with it.
-  # debt: matches the spelling, not the file: a glob (.cl*), a brace word, $PWD/.claude, a command substitution or ${HOME:-} before it, /proc/self/cwd and .CLAUDE (a case-blind disk) still name it; the upgrade is to resolve the word.
-  local claude_re="(^|[[:space:];&|(){}=:<>,\`!]|/\\.\\./+|~[A-Za-z0-9._+-]*/+|\\\$HOME/+|\\\$\\{HOME\\}/+|$home_re/+)(\\.\\.?/+)*"
-  claude_re+="\\.claude([^A-Za-z0-9._-]|\$)"
-  if [[ $t =~ $claude_re || $s =~ $claude_re ]]; then echo "~/.claude"; return 0; fi
+  home_re=$(printf '%s' "$HOME" | sed 's/[][\\.^$*+?(){}|]/\\&/g')   # every character a pattern would read as its own
+  # .claude and the other files below as path components: a run starts in the home folder, so a relative name, ./name or
+  # x/../name is the home folder's too, and so is ~+/name or ~<user>/name. A project's own file of the name is refused with it.
+  # .profile is also an everyday jq filter, so a bare one counts only in the text as written, quotes kept.
+  # debt: matches the spelling, not the file: a glob (.cl*), a brace word, $PWD/name, a command substitution or ${HOME:-}
+  # before it, /proc/self/cwd, .CLAUDE (a case-blind disk) and a bare quoted '.profile' still name it; the upgrade is to
+  # resolve the word.
+  local word="(^|[[:space:];&|(){}=:<>,\`!]" folder="/\\.\\./+|~[A-Za-z0-9._+-]*/+|\\\$HOME/+|\\\$\\{HOME\\}/+|$home_re/+"
+  local tilde=\~ end='([^A-Za-z0-9._-]|$)' sep='/+(\./+)*' dots='(\.\.?/+)*' names name re
+  local path="$word|$folder)$dots"
+  names="\\.claude|\\.config${sep}pocket|\\.ssh${sep}(authorized_keys2?|rc|environment|config)"
+  names+="|\\.(zshenv|zprofile|zshrc|zlogin|zlogout|bashrc|bash_profile|bash_login|bash_logout)"
+  for re in "$path(\\.claude\\.json)([^A-Za-z0-9_-]|\$)" "$path($names)$end"; do
+    if [[ $t =~ $re || $s =~ $re ]]; then
+      name=${BASH_REMATCH[3]}
+      case $name in .config*) name=.config/pocket ;; .ssh*) name=.ssh/${name##*/} ;; esac
+      echo "$tilde/$name"; return 0
+    fi
+  done
+  re="(($folder)$dots|$word)(\\.\\.?/+)+)\\.profile$end"   # with a folder before it
+  name="$word)\\.profile$end"   # bare, so only with its quotes kept; backslashes are dropped as everywhere
+  if [[ $t =~ $re || $s =~ $re || ${t//\\/} =~ $name ]]; then echo "$tilde/.profile"; return 0; fi
   low=$(printf '%sx' "$s" | fold_case) || { echo "cannot normalize command words"; return 0; }
   if [[ ${low%x} =~ $git_re && $s =~ $push_re ]] && long_brace_word "$s"; then
     echo "brace word over $BRACE_CUTOFF characters in a push: too long to check"; return 0
@@ -1059,6 +1083,29 @@ send_notice() {
   return "$rc"
 }
 
+# Reads stdin and writes it fit to show: no control byte but newline and tab, no C1 control (U+0080-009F), no mark that
+# changes the reading direction (U+061C, U+200E, U+200F, U+202A-202E, U+2066-2069) and no line or paragraph separator
+# (U+2028, U+2029). Everything else stays, wide and no-break spaces, joiners and soft hyphens included: this text is read,
+# not run, so a blank that only looks like a blank does no harm. With "cut", for text clipped at a byte count, a last
+# character that was cut in half goes too. Taking one sequence out can join its neighbours into another, hence the loop.
+clean_text() {  # [cut]
+  local LC_ALL=C s
+  flush_unread
+  # the x keeps the end of the text as it is: seds differ on a last line with no newline, and $(...) drops newlines
+  s=$({ LC_ALL=C tr -d '\000-\010\013-\037\177'; echo x; } | LC_ALL=C sed -e :a -e $'s/\xc2[\x80-\x9f]//g' \
+    -e $'s/\xd8\x9c//g' -e $'s/\xe2\x80[\x8e\x8f\xa8-\xae]//g' -e $'s/\xe2\x81[\xa6-\xa9]//g' -e ta)
+  s=${s%x}
+  while [ "${1:-}" = cut ]; do
+    case $s in
+      *[$'\xc2'-$'\xf4']) s=${s%?} ;;
+      *[$'\xe0'-$'\xf4'][$'\x80'-$'\xbf']) s=${s%??} ;;
+      *[$'\xf0'-$'\xf4'][$'\x80'-$'\xbf'][$'\x80'-$'\xbf']) s=${s%???} ;;
+      *) break ;;
+    esac
+  done
+  printf '%s' "$s"
+}
+
 # A run stopped at the limit sends one push, the entry's title and the line, with no link. It never changes the run's
 # outcome, and the entry's own push record (what became of the ask's notification) stays.
 notify_stopped() {  # id
@@ -1067,7 +1114,7 @@ notify_stopped() {  # id
   err=$(mktemp "$RUN_DIR/tmp.XXXXXX") || return 0
   title=$(headline "$(meta_get "$1" label)" "$(meta_get "$1" mark)" "$(title_cut "$(meta_get "$1" why | redact)")")   # redact before the cut
   send_notice "$err" "$title" "$(html_escape "$(stopped_note "$1")")" '' ''; rc=$?
-  [ "$rc" -eq 0 ] || echo "pocket: $1 was stopped, but the notification was not sent (exit $rc): $(redact < "$err" | head -c 200 | tr -d '[:cntrl:]')" >&2
+  [ "$rc" -eq 0 ] || echo "pocket: $1 was stopped, but the notification was not sent (exit $rc): $(redact < "$err" | head -c 200 | tr -d '[:cntrl:]' | clean_text cut)" >&2
   rm -f "$err"
   return 0
 }
@@ -1090,7 +1137,7 @@ notify_phone() {  # id who item why label does mark; never fails the ask: the en
   link="shortcuts://run-shortcut?name=${cfg_shortcut_name// /%20}&input=text&text=$id"
   send_notice "$err" "$title" "$message" "$link" "Open in $cfg_shortcut_name"; rc=$?
   if [ "$rc" -ne 0 ]; then
-    echo "pocket: entry $id is queued, but the notification was not sent (exit $rc): $(redact < "$err" | head -c 200 | tr -d '[:cntrl:]')" >&2
+    echo "pocket: entry $id is queued, but the notification was not sent (exit $rc): $(redact < "$err" | head -c 200 | tr -d '[:cntrl:]' | clean_text cut)" >&2
   fi
   if [ "$cfg_notify" = pushover ] && [ "$rc" -eq 0 ] && grep -q -x -F "pocket: push: $PUSH_OFF" "$err"; then
     # push_backend=none where the push ran: it ended well and sent nothing
@@ -1116,7 +1163,7 @@ record_push() {  # id rc errfile [off: it ended well and sent nothing]
   elif [ "$rc" -eq 0 ]; then
     echo "push: sent" > "$RUN_DIR/$id.push" 2>/dev/null
   else
-    last=$(grep -v '^[[:space:]]*$' "$err" | tail -n 1 | redact | head -c 200 | tr -d '[:cntrl:]')   # redact before the cut
+    last=$(grep -v '^[[:space:]]*$' "$err" | tail -n 1 | redact | head -c 200 | tr -d '[:cntrl:]' | clean_text cut)   # redact before the cut
     echo "push: NOT sent (exit $rc${last:+: $last})" > "$RUN_DIR/$id.push" 2>/dev/null
   fi
   return 0
@@ -1153,6 +1200,9 @@ verb_ask() {
   [[ $who =~ $WHO_RE ]] || refuse "ask: --who must be a session name"
   ! hidden_chars "$why" || refuse "ask: --why has an invisible or direction-changing Unicode character"
   [ -n "$why" ] && [ ${#why} -le 200 ] && [[ $why != *[[:cntrl:]]* ]] || refuse "ask: --why must be one line of 200 characters at most"
+  for field in why does; do
+    ! printf '%s' "${!field}" | gap_problem >/dev/null || refuse_tap "ask: --$field has a gap wider than 40 columns (a tab counts as 8)"
+  done
   for field in why does label; do
     if printf '%s' "${!field}" | holds_secret; then refuse_tap "ask: --$field looks like it holds a secret"; fi
   done
@@ -1193,6 +1243,7 @@ verb_ask() {
   [ "$(tr -d '\000' < "$tmp" | wc -c | tr -d ' ')" = "$n" ] || refuse "ask: the command text has a NUL byte"
   reason=$(text_problem < "$tmp") && refuse "ask: $reason"
   reason=$(blank_run_problem < "$tmp") && refuse "ask: $reason"
+  reason=$(gap_problem < "$tmp") && refuse "ask: $reason"
   if holds_secret < "$tmp"; then refuse "ask: the command text looks like it holds a secret"; fi
   # A handoff skips only the never-queue list: it is handed to you to run, never run here (run refuses it). Every other
   # check above still applies, so what you paste reads as it runs and holds nothing secret-like.
@@ -1302,8 +1353,8 @@ verb_full() {
   printf 'from %s on %s\n\n' "$(meta_get "$1" who)" "$(meta_get "$1" item)"
   printf '%s\n' "$text"
   [ -s "$RUN_DIR/$1.out" ] || return 0
-  # bytes first (char_cut walks them one by one), then no control bytes but newline and tab
-  out=$(head -n "$CARD_OUT_LINES" "$RUN_DIR/$1.out" | head -c 1000 | tr -d '\000-\010\013-\037\177')
+  # bytes first (char_cut walks them one by one), then cleaned
+  out=$(head -n "$CARD_OUT_LINES" "$RUN_DIR/$1.out" | head -c 1000 | clean_text cut)
   char_cut "$out" "$CARD_WHOLE"
   [ "$CHARS" -le "$CARD_WHOLE" ] || out="${out:0:CUT} …"
   printf '\n--- output\n%s\n' "$out"
@@ -1328,6 +1379,7 @@ verb_copy() {
   read_text "$1"   # checked before the lock, as run does, so a refusal leaves the entry free for Skip
   reason=$(printf '%s' "$text" | text_problem) && refuse_tap "$reason"
   reason=$(printf '%s' "$text" | blank_run_problem) && refuse_tap "$reason"
+  reason=$(printf '%s' "$text" | gap_problem) && refuse_tap "$reason"
   if printf '%s' "$text" | holds_secret; then refuse_tap "the command text looks like it holds a secret"; fi
   # The clipboard gets the text without its trailing newlines (--cwd's closing fi has one) or blank last lines: pasted
   # into a shell without bracketed paste, a newline after the last command would run it before it could be read.
@@ -1385,6 +1437,7 @@ verb_run() {
   read_text "$id"                                   # the bytes that are hashed are the bytes that run
   reason=$(printf '%s' "$text" | text_problem) && refuse_tap "$reason"
   reason=$(printf '%s' "$text" | blank_run_problem) && refuse_tap "$reason"
+  reason=$(printf '%s' "$text" | gap_problem) && refuse_tap "$reason"
   actual=$(printf '%s' "$text" | sha)
   [ "$actual" = "$given" ] || refuse_tap "the hash does not match the text on file"
   take_lock "$id" || report_handled "$id"
@@ -1496,9 +1549,10 @@ print_result() {
   grep -qs . "$RUN_DIR/$1.withdrawn" && echo "$st: $(withdrawn_text "$1")"
   printf 'Do: %s\n\nstatus %s\n' "$next" "$st"
   [ -f "$RUN_DIR/$1.rc" ] && echo "exit $(cat "$RUN_DIR/$1.rc")"
-  [ -f "$RUN_DIR/$1.push" ] && cat "$RUN_DIR/$1.push"
-  # no control bytes but newline and tab, as the full view: kept output must not move the cursor or recolour the screen
-  if [ -f "$RUN_DIR/$1.out" ]; then echo "--- output"; tr -d '\000-\010\013-\037\177' < "$RUN_DIR/$1.out"; fi
+  # cleaned here too: a record kept by an older pocket still holds what it was given
+  [ -f "$RUN_DIR/$1.push" ] && printf '%s\n' "$(LC_ALL=C tr -d '[:cntrl:]' < "$RUN_DIR/$1.push" | clean_text)"
+  # cleaned, as the full view: kept output must not move the cursor, recolour the screen or reorder what is read
+  if [ -f "$RUN_DIR/$1.out" ]; then echo "--- output"; clean_text < "$RUN_DIR/$1.out"; fi
 }
 verb_result() { need_id "$1"; entry_exists "$1"; quiet_pipe print_result "$1"; }
 

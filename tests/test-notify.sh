@@ -215,6 +215,21 @@ stub 1 "notify: login failed"
 id=$(ask $'echo p1\n' "push fails" 2>"$T/err")
 check "a failed push: result says NOT sent, with the exit and the first stderr line" "$(grep '^push:' <("$pocket" result "$id"))" "push: NOT sent (exit 1: notify: login failed)"
 check "a failed push: the stderr line is unchanged" "$(grep -c "pocket: entry $id is queued, but the notification was not sent (exit 1): " "$T/err")" 1
+notice_prefix=$(printf 'note %.0s' {1..39}; printf 'fin ')
+stub 1 "${notice_prefix}"$'\xc3\xa9'
+id=$(ask $'echo p1utf8\n' "push text" 2>"$T/err")
+check "a clipped warning ends on a character boundary" \
+  "$(LC_ALL=C grep -a -x -c -F "pocket: entry $id is queued, but the notification was not sent (exit 1): $notice_prefix" "$T/err")" 1
+check "a clipped push record ends on a character boundary" \
+  "$(cmp -s <(printf 'push: NOT sent (exit 1: %s)\n' "$notice_prefix") "$T/state/run/$id.push" && echo exact)" exact
+stub 1 $'x\xc2\x9by\xe2\x80\xaez\xe2\x09\x80\xae'
+id=$(ask $'echo p1clean\n' "push marks" 2>"$T/err")
+check "the warning holds no control or direction mark" \
+  "$(LC_ALL=C grep -a -x -c -F "pocket: entry $id is queued, but the notification was not sent (exit 1): xyz" "$T/err")" 1
+check "nor does the push record" "$(cmp -s <(printf 'push: NOT sent (exit 1: xyz)\n') "$T/state/run/$id.push" && echo exact)" exact
+stub 1 $'\xe2\x09\x80\xae'
+id=$(ask $'echo p1empty\n' "push only marks" 2>"$T/err")
+check "a message that is only a mark leaves the record with none" "$(cmp -s <(printf 'push: NOT sent (exit 1)\n') "$T/state/run/$id.push" && echo exact)" exact
 # a command that prints several lines, the cause last: the stored line must name the cause
 stub 1 "$(printf 'notify: reading keys\nnotify: login said: token expired\nnotify: login failed')"
 id=$(ask $'echo p1b\n' "push fails after the path line" 2>"$T/err")
@@ -371,6 +386,12 @@ id=$(printf 'sleep 5\n' | "$pocket" ask --item stop-item --who test:asker --why 
 out=$(STUB_FAIL=1 PHONE_RUN_LIMIT=1 POCKET_KILL_GRACE=1 tap "run $id $h" 2>"$T/err")
 check "a stop push that fails: the report is whole" "$(grep -c -x 'status failed' <<<"$out")" 1
 check "a stop push that fails: one line says so" "$(grep -c 'was stopped, but the notification was not sent' "$T/err")" 1
+id=$(printf 'sleep 5\n' | "$pocket" ask --item stop-item --who test:asker --why marked); h=$(hashof "$id")
+stub 1 $'x\xc2\x9by\xe2\x80\xaez'
+PHONE_RUN_LIMIT=1 POCKET_KILL_GRACE=1 tap "run $id $h" >/dev/null 2>"$T/err"
+check "a stop push that fails: its line holds no control or direction mark" \
+  "$(LC_ALL=C grep -a -x -c -F "pocket: $id was stopped, but the notification was not sent (exit 1): xyz" "$T/err")" 1
+stub 0
 # a why that mentions a shortcuts link still reaches the phone: pocket push refuses that text in html, so it is broken up
 rm -f "$T/notify.args"
 printf 'echo s\n' | "$pocket" ask --item stop-item --who test:asker --why 'fix ShortCuts://x' --does 'a thing' >/dev/null 2>&1

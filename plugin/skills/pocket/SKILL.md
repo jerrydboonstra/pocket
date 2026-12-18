@@ -40,6 +40,7 @@ CMD
 ```
 
 `--why`, `--does` and `--label` are refused, like the command, when they look like they hold a secret (a bare 40-character commit hash counts: shorten it).
+A gap wider than 40 columns in a line (a tab counts as 8) is refused too, in the command, `--why` and `--does`: close the gap.
 
 It prints an 8-character id. The command may be 2000 bytes at most.
 

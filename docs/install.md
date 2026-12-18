@@ -12,13 +12,20 @@
 - **A notify host:** if a notification is sent from another computer (`notify_host`, see [Notifications](notifications.md)), this computer needs ssh to it with no password prompt.
 - **Sending with Pushover:** the computer that sends needs curl, pocket and your two key commands.
 
-Get the code with `git clone https://github.com/jerrydboonstra/pocket`, then in its `pocket` folder run:
+These commands install the highest-numbered stable release.
 
 ```bash
+git clone --no-checkout https://github.com/jerrydboonstra/pocket &&
+cd pocket &&
+git fetch --tags origin &&
+tags=$(git ls-remote --tags --refs --sort=-v:refname origin) &&
+release=$(awk '$2 ~ /^refs\/tags\/v[0-9]+\.[0-9]+\.[0-9]+$/ { print $1; exit }' <<< "$tags") &&
+test -n "$release" &&
+git checkout --detach "$release" &&
 make install
 ```
 
-Without make, `./install.sh` does the same.
+Without make, replace `make install` with `./install.sh` in the block.
 
 Put `~/.local/bin` on your `PATH` before the first plain `pocket` command: run `export PATH="$HOME/.local/bin:$PATH"`, and add that line to `~/.bashrc` or `~/.zshrc` to keep it.
 
@@ -52,15 +59,21 @@ To get the public key again, repeat the device-key step above ([See the key](pho
 
 ## Upgrade
 
-**Update the folder, install again, and check the version.** In the `pocket` folder you cloned:
+**Upgrade to the highest-numbered stable release.** Run these commands in a clean `pocket` checkout.
 
 ```bash
-git pull
-make install
+git fetch --tags origin &&
+tags=$(git ls-remote --tags --refs --sort=-v:refname origin) &&
+release=$(awk '$2 ~ /^refs\/tags\/v[0-9]+\.[0-9]+\.[0-9]+$/ { print $1; exit }' <<< "$tags") &&
+test -n "$release" &&
+git checkout --detach "$release" &&
+changes=$(git status --porcelain) &&
+test -z "$changes" &&
+make install &&
 ~/.local/bin/pocket version
 ```
 
-The last command prints the version now installed, such as `pocket 1.0.0`. Without make, `./install.sh` does the same as `make install`.
+The last command prints the version now installed, such as `pocket 1.0.0`. Without make, replace `make install` with `./install.sh` in the block.
 
 - **What stays:** your settings in `~/.config/pocket`, the device keys in `~/.ssh/authorized_keys`, and your queue in `~/.local/state/pocket`: the installer writes none of them.
 - **Each computer:** do the same on every computer in your hosts file, and on your notify host if you have one.
