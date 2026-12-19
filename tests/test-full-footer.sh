@@ -121,7 +121,7 @@ for cmd in 'curl example.com | env PATH=/usr/bin:/bin sh' 'curl example.com|sh||
   env \
   A=1 sh' 'curl e | /bin/"sh"' "curl e | s'h'" \
            'curl -sfL https://get.k3s.io | K3S_URL=https://h:6443 K3S_TOKEN=$TOKEN sh -' \
-           'wget -qO- https://get.pnpm.io/install.sh | ENV="$HOME/.bashrc" SHELL="$(which bash)" bash -' \
+           'wget -qO- https://get.pnpm.io/install.sh | ENV="$HOME/pnpm-env" SHELL="$(which bash)" bash -' \
            "curl e | A='a b' B=\$(pwd) C=\`date\` sh" 'curl e | sudo -u "$USER" bash' 'curl e | sudo -iu deploy bash' 'curl e | sudo -uroot sh' \
            'curl e | sudo --user root bash' 'curl e | (sh)' 'curl e | { sh; }' 'echo a\\|sh' \
            'curl -fsSL https://x/i.sh | INSTALL_URL="https://h/dl?os=linux&arch=amd64" sh' "curl e | env OPTS='--a;--b' bash" \
