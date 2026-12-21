@@ -65,7 +65,15 @@ use_config() {
 mode=local
 verbs=$LOCAL_VERBS
 
+# A tap's log line goes in before its answer goes out: if the phone has hung up, the answer's first write can kill pocket,
+# and one that only fails leaves its text in bash 3.2's buffer, where it would end up in the line. Does nothing for a verb
+# that isn't logged, or in a subshell, whose answer isn't the tap's.
+log_before_answer() {  # exit code
+  [ -z "${tap_verb-}" ] || [ "$BASH_SUBSHELL" -ne 0 ] || tap_log_now "$1"
+}
+
 refuse() {
+  log_before_answer 2
   echo "pocket: $1" >&2
   echo "verbs: $verbs" >&2
   exit 2
@@ -74,6 +82,7 @@ refuse() {
 # sentence with no verb list under it. A shell's `show` or `result` of such an entry says the same.
 refuse_tap() {
   tap_refusal=$1     # for the tap log's outcome word (tap_outcome)
+  log_before_answer 2
   echo "pocket: $1" >&2
   exit 2
 }
@@ -115,8 +124,8 @@ set_flag() {
   tmp=$(mktemp "$STATE_DIR/flag.XXXXXX") || exit 1
   printf '%s\n%s\n' "$1" "$(date +%s)" > "$tmp" && mv "$tmp" "$FLAG" || exit 1
 }
-verb_on() { set_flag on; tap_word=on; echo "on 0s"; }
-verb_off() { set_flag off; tap_word=off; echo "off 0s"; }
+verb_on() { set_flag on; tap_word=on; log_before_answer 0; echo "on 0s"; }
+verb_off() { set_flag off; tap_word=off; log_before_answer 0; echo "off 0s"; }
 verb_state() {
   local value set_at
   [ -r "$FLAG" ] || { echo none; return; }
@@ -303,6 +312,7 @@ handled_tap() {  # id report|refuse
   case $st in done|failed|skipped|refused|running|handed) tap_word=already-$st ;; *) tap_word=busy ;; esac
   line=$(handled_line "$1" "$st" "$2") || line="Already handled: this request was tapped."
   [ "$2" = report ] || refuse_tap "$line"
+  log_before_answer 0
   printf '%s\n' "$line"
   exit 0
 }
@@ -345,6 +355,29 @@ take_lock() {  # id [ending]
   if link "$ending_tmp" "$RUN_DIR/$1.lock" 2>/dev/null; then acquired=0; else acquired=1; fi
   rm -f "$ending_tmp"
   return "$acquired"
+}
+
+# Saves how a tap ended the entry it holds the lock on: whole or not at all, so a full disk leaves the old status, not an
+# empty one. The subshell keeps a failed write's text out of this shell's buffer (bash 3.2 would print it later).
+save_status() {  # id status
+  local tmp
+  tmp=$(mktemp "$RUN_DIR/status.XXXXXX") || return 1
+  if ( echo "$2" ) > "$tmp" && mv -f -- "$tmp" "$RUN_DIR/$1.status"; then return 0; fi
+  rm -f -- "$tmp"
+  return 1
+}
+# Skip and Copy, on an entry read as pending: take the lock and save the new status, or say that the tap didn't take
+# effect and leave the entry free for the next one. No lock there after a failed try means it couldn't be made.
+end_by_tap() {  # id status skip|copy report|refuse
+  if take_lock "$1"; then
+    [ "$(status_of "$1")" = pending ] || handled_tap "$1" "$4"
+    save_status "$1" "$2" 2>/dev/null && return
+    rm -f -- "$RUN_DIR/$1.lock"
+  elif [ -e "$RUN_DIR/$1.lock" ] || [ -L "$RUN_DIR/$1.lock" ] || [ "$(status_of "$1")" != pending ]; then
+    handled_tap "$1" "$4"
+  fi
+  tap_word=failed
+  refuse_tap "could not save the $3; the entry is still waiting"
 }
 
 # Ending an entry from a shell, for `withdraw` and `ask --replaces`: the one path both take. take_pending takes the entry's
@@ -1532,24 +1565,23 @@ verb_copy() {
     # No lock or status write: preserve the first copy time and never restore a withdrawn entry.
     [ "$(status_of "$1")" = handed ] || refuse_handled "$1"
     tap_word=copied-again
+    log_before_answer 0
     printf '%s\n' "$(handled_line "$1" handed)" >&2
     printf '%s' "$text"
     return
   fi
-  take_lock "$1" || refuse_handled "$1"
-  [ "$(status_of "$1")" = pending ] || refuse_handled "$1"
-  echo handed > "$RUN_DIR/$1.status"
+  end_by_tap "$1" handed copy refuse
   tap_word=copied
+  log_before_answer 0
   printf '%s' "$text"
 }
 
 verb_skip() {
   need_id "$1"; entry_exists "$1"
   [ "$(status_of "$1")" = pending ] || report_handled "$1"
-  take_lock "$1" || report_handled "$1"
-  [ "$(status_of "$1")" = pending ] || report_handled "$1"
-  echo skipped > "$RUN_DIR/$1.status"
+  end_by_tap "$1" skipped skip report
   tap_word=skipped
+  log_before_answer 0
   print_result "$1"
 }
 
@@ -1564,6 +1596,7 @@ run_unprepared() {
   echo "pocket could not prepare the run; the command was not started" > "$RUN_DIR/$1.out"
   echo 1 > "$RUN_DIR/$1.rc"
   echo failed > "$RUN_DIR/$1.status"
+  log_before_answer 1
   print_result "$1"
   exit 1
 }
@@ -1593,11 +1626,13 @@ verb_run() {
     echo "$reason" > "$RUN_DIR/$id.reason"
     echo refused > "$RUN_DIR/$id.status"
     tap_word=refused
+    log_before_answer 2
     print_result "$id"
     exit 2
   fi
   started=$(date +%s) || run_unprepared "$id"
-  printf '%s %s %s\n' "$started" "$LIMIT" "$GRACE" > "$RUN_DIR/$id.started" || run_unprepared "$id"
+  # bash's own error for a failed write goes nowhere: with the phone gone, printing it would kill pocket right here
+  { printf '%s %s %s\n' "$started" "$LIMIT" "$GRACE" > "$RUN_DIR/$id.started"; } 2>/dev/null || run_unprepared "$id"
   echo running > "$RUN_DIR/$id.status"
 
   work=$(mktemp -d "$RUN_DIR/$id.work.XXXXXX") || run_unprepared "$id"
@@ -1966,9 +2001,9 @@ whendone_line() {  # id
 # ---- the tap log: one line in state_dir/taps.log for each run, skip, copy, on and off from the device ----
 # Time (UTC), verb, id, the first 12 of the entry's stored fingerprint (not the hash the device sent), one outcome word and
 # the first field of SSH_CLIENT, with `-` for a field that doesn't apply or isn't valid: nothing the device sends is written
-# unchecked, and no command text or output. One EXIT trap writes it, so every refusal is covered; run writes its line
-# itself, just before the command starts, and drops the trap. A tap never fails or waits because of the log: it writes
-# only to a missing file or a regular one that is yours and that it has made private (mode bits only, not ACLs), ignores
+# unchecked, and no command text or output. It is written just before the tap's answer (log_before_answer), or for a run
+# just before the command starts; an EXIT trap covers any other ending. A tap never fails or waits because of the log: it writes
+# only to a regular file, made if missing, that is yours and that it has made private (mode bits only, not ACLs), ignores
 # a failed write, and leaves a roll another tap holds to a later tap. Past
 # TAP_LOG_MAX bytes the log is renamed taps-rolled-<UTC time>.log, and older rolled files are removed. It is a record, not
 # proof: anything running as you can edit it.
@@ -2077,20 +2112,24 @@ tap_log_roll() {
   fi
   tap_roll_unlock "$slot"
 }
-# The line goes only to a missing file (>> makes it under umask 077) or a regular file pocket has made private. A roll
+# The line goes only to a regular file pocket has made private. A missing one is made first, empty (under umask 077), and
+# looked at like any other: a disk that ignores permissions gets an empty log and no line. A roll
 # moves the log from one to the other, so a look that finds neither looks again: another tap may have rolled it, or
 # started the new one, between two looks.
 tap_log_writable() {
   local _
   for _ in 1 2 3; do
     if plain_file "$TAP_LOG"; then tap_log_private && return 0
-    elif [ ! -e "$TAP_LOG" ] && [ ! -L "$TAP_LOG" ]; then return 0
+    elif [ ! -e "$TAP_LOG" ] && [ ! -L "$TAP_LOG" ]; then
+      : >> "$TAP_LOG"
+      tap_log_private && return 0
     fi
   done
   return 1
 }
 tap_log_write() {  # exit code
   local id=- fp=- addr word now
+  flush_unread                                     # a write that failed before this (a full disk) must not end up in the line
   word=$(tap_outcome "$1")
   if [[ $tap_id =~ ^[0-9a-f]{8}$ ]]; then
     id=$tap_id
@@ -2103,10 +2142,10 @@ tap_log_write() {  # exit code
   [ -d "$STATE_DIR" ] || { mkdir -p "$STATE_DIR" && chmod 700 "$STATE_DIR"; } || return 0
   tap_log_roll
   if tap_log_writable; then
-    printf '%s %s %s %s %s %s\n' "$now" "$tap_verb" "$id" "$fp" "$word" "$addr" >> "$TAP_LOG"   # one short write: two taps leave two whole lines
+    printf '%s %s %s %s %s %s\n' "$now" "$tap_verb" "$id" "$fp" "$word" "$addr" >> "$TAP_LOG" || flush_unread   # one short write: two taps leave two whole lines; a failed one must not end up in the answer
   fi
 }
-# Writes the tap's line now, once: run calls it just before the command starts, the EXIT trap for every other ending.
+# Writes the tap's line now, once: whichever comes first of a run's start, the answer and the EXIT trap.
 tap_log_now() {  # exit code
   [ -n "$tap_verb" ] || return 0
   trap - EXIT
@@ -2119,15 +2158,25 @@ tap_logged() {  # the EXIT trap: the tap keeps its own exit code
   exit "$rc"
 }
 
-# log [n]: the last n lines, 20 by default, newest last: the newest rolled file, then taps.log.
-verb_log() {
-  local n=${1-20} f rolled='' files out
-  [[ $n =~ ^[1-9][0-9]{0,8}$ ]] || refuse "log takes: [n], a whole number above zero"
+# log [n]: the last n lines, 20 by default, newest last: the newest rolled file, then taps.log. A roll between the two
+# reads would hide lines, so it looks for the newest rolled file again after them, and reads both again if that changed.
+newest_rolled() {  # prints its path, or nothing
+  local f files rolled=''
   set +f
   # shellcheck disable=SC2206 # the unquoted glob is the point: it lists the rolled logs
   files=("$STATE_DIR"/$TAP_ROLLED_GLOB); set -f
   for f in "${files[@]}"; do if plain_file "$f"; then rolled=$f; fi; done   # the names sort by time
-  out=$( { if [ -n "$rolled" ]; then cat -- "$rolled"; fi; if plain_file "$TAP_LOG"; then cat -- "$TAP_LOG"; fi; } | tr -d '\000-\010\013-\037\177' | tail -n "$n")   # no control bytes, as result shows output
+  printf '%s' "$rolled"
+}
+cat_log() { ! plain_file "$1" || cat -- "$1" 2>/dev/null || [ ! -e "$1" ] || cat -- "$1"; }   # quiet only for a file a roll just moved
+verb_log() {
+  local n=${1-20} rolled out _
+  [[ $n =~ ^[1-9][0-9]{0,8}$ ]] || refuse "log takes: [n], a whole number above zero"
+  for _ in 1 2 3; do
+    rolled=$(newest_rolled)
+    out=$( { [ -z "$rolled" ] || cat_log "$rolled"; cat_log "$TAP_LOG"; } | tr -d '\000-\010\013-\037\177' | tail -n "$n")   # no control bytes, as result shows output
+    [ "$(newest_rolled)" != "$rolled" ] || break
+  done
   if [ -z "$out" ]; then echo "no taps logged yet"; else printf '%s\n' "$out"; fi
 }
 

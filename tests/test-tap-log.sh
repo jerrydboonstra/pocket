@@ -214,6 +214,141 @@ notmine() (
 )
 check "a log that isn't yours: no line written" "$(notmine)" "an old line"
 
+# ---- the phone hangs up before the answer ----
+# Both ends of the answer are closed before the tap starts, so its first write fails: with SIGPIPE as sshd leaves it (the
+# write kills the tap) and with it ignored (the write fails and the tap goes on). Bash 3.2 keeps a failed write's text
+# in its buffer, where it can end up in the log, so each line is compared whole.
+cat > "$T/hangup.py" <<'PY'
+import os, signal, subprocess, sys
+how = signal.SIG_IGN if sys.argv[1] == "ignored" else signal.SIG_DFL
+def closed():
+    r, w = os.pipe()
+    os.close(r)
+    return w
+subprocess.call(sys.argv[2:], stdin=subprocess.DEVNULL, stdout=closed(), stderr=closed(),
+                preexec_fn=lambda: signal.signal(signal.SIGPIPE, how), restore_signals=False)
+PY
+hangup() { SSH_ORIGINAL_COMMAND=$2 SSH_CLIENT="$ADDR 50022 22" python3 "$T/hangup.py" "$1" "$pocket" --door; }
+added() {  # default|ignored tap; prints every line the tap added, without the times
+  local before; before=$(lines); hangup "$1" "$2"; tail -n "+$(( before + 1 ))" "$LOG" | cut -d' ' -f2- | tr '\n' '|'
+}
+for how in default ignored; do
+  id=$(ask $'echo hangup-text\n')
+  check "hung up, SIGPIPE $how: skip has its one line" "$(added $how "skip $id")" "skip $id $(fp12 "$id") skipped $ADDR|"
+  check "hung up, SIGPIPE $how: skip took effect" "$("$pocket" result "$id" | grep '^status ')" "status skipped"
+  check "hung up, SIGPIPE $how: skip again has its one line" "$(added $how "skip $id")" "skip $id $(fp12 "$id") already-skipped $ADDR|"
+  id=$(handoff $'echo hangup-text\n')
+  check "hung up, SIGPIPE $how: copy has its one line" "$(added $how "copy $id")" "copy $id $(fp12 "$id") copied $ADDR|"
+  check "hung up, SIGPIPE $how: copy again has its one line" "$(added $how "copy $id")" "copy $id $(fp12 "$id") copied-again $ADDR|"
+  check "hung up, SIGPIPE $how: on has its one line" "$(added $how on)" "on - - on $ADDR|"
+  check "hung up, SIGPIPE $how: off has its one line" "$(added $how off)" "off - - off $ADDR|"
+  check "hung up, SIGPIPE $how: a refusal has its one line" "$(added $how "skip 0badc0de")" "skip 0badc0de - no-entry $ADDR|"
+  check "hung up, SIGPIPE $how: a bad request has its one line" "$(added $how "skip")" "skip - - bad-request $ADDR|"
+  id=$(ask $'echo hangup-text\n'); chmod u+w "$T/state/run/$id.cmd"; printf 'sudo rm %s/ran/denied\n' "$T" > "$T/state/run/$id.cmd"; refp "$id"
+  check "hung up, SIGPIPE $how: a refused run has its one line" "$(added $how "run $id $(hashof "$id")")" "run $id $(fp12 "$id") refused $ADDR|"
+  id=$(ask $'echo hangup-text\n'); mkdir "$T/state/run/$id.started"
+  check "hung up, SIGPIPE $how: a run pocket can't start has its one line" "$(added $how "run $id $(hashof "$id")")" "run $id $(fp12 "$id") not-started $ADDR|"
+done
+check "hung up: none of the answer is in the log" "$(grep -c 'hangup-text\|What:\|Why:' "$LOG")" 0
+
+# ---- a status that can't be saved: the log and the answer say so, and the entry can still be tapped ----
+# Two ways: the folder takes no new file (so not even the entry's lock can be made), and the lock can be made but the
+# status can't be written (its file is read-only and a fake mv on PATH won't replace it).
+mkdir -p "$T/nomv"
+cat > "$T/nomv/mv" <<'MV'
+#!/bin/bash
+# mv, failing onto a status file
+for a in "$@"; do :; done
+case $a in *.status) echo "mv: no space" >&2; exit 1 ;; esac
+exec /bin/mv "$@"
+MV
+chmod +x "$T/nomv/mv"
+unsaved() {  # folder|file id tap; prints the exit code and the whole answer
+  local out rc
+  case $1 in
+    folder) chmod 500 "$T/state/run"; out=$(tap "$3" 2>&1); rc=$?; chmod 700 "$T/state/run" ;;
+    file) chmod 400 "$T/state/run/$2.status"; out=$(PATH="$T/nomv:$PATH" tap "$3" 2>&1); rc=$?; chmod 600 "$T/state/run/$2.status" ;;
+  esac
+  printf '%s:%s' "$rc" "$out"
+}
+for how in folder file; do
+  id=$(ask $'echo unsaved\n'); before=$(lines)
+  check "skip not saved ($how): the answer" "$(unsaved $how "$id" "skip $id")" "2:pocket: could not save the skip; the entry is still waiting"
+  check "skip not saved ($how): one line, failed" "$(( $(lines) - before )):$(lastf)" "1:skip $id $(fp12 "$id") failed $ADDR"
+  check "skip not saved ($how): still pending, nothing left behind" "$("$pocket" result "$id" | grep '^status '):$(ls "$T/state/run" | grep -c "^$id\.lock\|^status\.")" "status pending:0"
+  check "skip not saved ($how): Skip works later" "$(rc_of tap "skip $id"):$(lastf)" "0:skip $id $(fp12 "$id") skipped $ADDR"
+  id=$(handoff $'echo unsaved\n'); before=$(lines)
+  check "copy not saved ($how): the answer, without the command" "$(unsaved $how "$id" "copy $id")" "2:pocket: could not save the copy; the entry is still waiting"
+  check "copy not saved ($how): one line, failed" "$(( $(lines) - before )):$(lastf)" "1:copy $id $(fp12 "$id") failed $ADDR"
+  check "copy not saved ($how): still pending, nothing left behind" "$("$pocket" result "$id" | grep '^status '):$(ls "$T/state/run" | grep -c "^$id\.lock\|^status\.")" "status pending:0"
+  check "copy not saved ($how): Copy works later" "$(tap "copy $id"):$(lastf)" "echo unsaved:copy $id $(fp12 "$id") copied $ADDR"
+done
+# a full disk: the file can be opened but not written. A file-size limit of 0 does the same, and the old status must stay.
+full_disk() (
+  RUN_DIR=$T/full; mkdir -p "$RUN_DIR"; echo pending > "$RUN_DIR/0badc0de.status"
+  eval "$(sed -n '/^save_status() {/,/^}/p' "$pocket")"
+  trap '' XFSZ; ulimit -f 0
+  save_status 0badc0de skipped 2>/dev/null; echo "$?:$(cat "$RUN_DIR/0badc0de.status"):$(ls "$RUN_DIR" | wc -l | tr -d ' ')"
+)
+check "a full disk: the save fails, the old status stays, nothing left behind" "$(full_disk)" "1:pending:1"
+
+# ---- a new log on a disk that ignores permissions: the first tap writes no line either ----
+# chmod says 0 and does nothing, and ls shows every permission bit set, as on such a disk.
+mkdir -p "$T/nomodes"
+cat > "$T/nomodes/ls" <<'LS'
+#!/bin/bash
+# ls -ld of the tap log, as a disk that ignores permissions shows it
+case " $* " in *' -ld '*taps.log*) /bin/ls "$@" | sed 's/^-........./-rwxrwxrwx/'; exit "${PIPESTATUS[0]}" ;; esac
+exec /bin/ls "$@"
+LS
+cp "$T/noopchmod/chmod" "$T/nomodes/chmod"; chmod +x "$T/nomodes/ls"
+mv "$LOG" "$T/saved.log"
+check "no log yet, a disk that ignores permissions: on still works" "$(PATH="$T/nomodes:$PATH" tap on 2>&1; echo "rc=$?")" "$(printf 'on 0s\nrc=0')"
+check "no log yet, a disk that ignores permissions: no line written" "$(lines)" 0
+id=$(ask $'echo no-modes\n')
+check "no log yet, a disk that ignores permissions: skip still works" "$(PATH="$T/nomodes:$PATH" rc_of tap "skip $id"):$("$pocket" result "$id" | grep '^status '):$(lines)" "0:status skipped:0"
+rm -f "$LOG"; mv "$T/saved.log" "$LOG"
+
+# ---- a full disk and the tap's answer ----
+# Bash 3.2 keeps a failed write's text and prints it later. A log line that can't be written must not come out in the
+# answer, and an earlier failed write must not stop the log. A file-size limit of 0 fails every write to a file.
+log_unwritten() (  # [earlier]: with it, a write failed before the log's turn
+  STATE_DIR=$T/unwritten RUN_DIR=$T/unwritten/run TAP_LOG=$T/unwritten/taps.log
+  rm -rf "$STATE_DIR"; mkdir -p "$STATE_DIR"; ( umask 077; : > "$TAP_LOG" )
+  eval "$(sed -n '/^flush_unread() /p; /^# ---- the tap log/,/^# log \[n\]/p' "$pocket")"
+  trap '' XFSZ; ulimit -f 0
+  [ -z "${1-}" ] || echo "12 34 x" 2>/dev/null > "$STATE_DIR/earlier"
+  tap_verb=on tap_word=on SSH_CLIENT="$ADDR 50022 22"
+  tap_log_now 0
+  echo answer; echo "again $(echo answer)"
+)
+check "a log line that can't be written: not in the answer" "$(log_unwritten 2>&1 | tr '\n' '|')" "answer|again answer|"
+check "a write that failed before the log's turn: the answer still comes, clean" "$(log_unwritten earlier 2>&1 | tr '\n' '|')" "answer|again answer|"
+
+# ---- pocket log while a tap rolls the log ----
+# rolls_away older|none new|none: the log rolls once, just after `pocket log` has looked for a rolled file. First word:
+# there was a rolled file already, which the roll removes. Second: a tap has started the new log by the next look.
+rolls_away() (
+  STATE_DIR=$T/rolls RUN_DIR=$T/rolls/run TAP_LOG=$T/rolls/taps.log
+  rm -rf "$STATE_DIR"; mkdir -p "$STATE_DIR"; printf 'line 1\nline 2\n' > "$TAP_LOG"
+  old=$STATE_DIR/taps-rolled-2026-01-01T000000Z.log new=$2
+  [ "$1" = none ] || printf 'an older line\n' > "$old"
+  eval "$(sed -n '/^# ---- the tap log/,/^# ---- key add/p' "$pocket")"
+  : > "$T/rolls.armed"   # a file: the looks may run in a subshell, where a variable would be lost
+  plain_file() {
+    if [ -e "$T/rolls.armed" ] && [ "$1" = "$TAP_LOG" ]; then
+      rm -f "$T/rolls.armed"; mv "$TAP_LOG" "$STATE_DIR/taps-rolled-2026-01-02T000000Z.log"; rm -f "$old"
+      [ "$new" = none ] || printf 'line 3\n' > "$TAP_LOG"
+    fi
+    [ -f "$1" ] && [ ! -L "$1" ]
+  }
+  set -f; verb_log 2>&1 | tr '\n' '|'
+)
+check "log while the log rolls, no new log yet: every line" "$(rolls_away none none)" "line 1|line 2|"
+check "log while the log rolls, a new log started: every line, in order" "$(rolls_away none new)" "line 1|line 2|line 3|"
+check "log while the log rolls, an older rolled file goes: every line" "$(rolls_away older none)" "line 1|line 2|"
+check "log while the log rolls, an older rolled file goes, a new log started: every line, in order" "$(rolls_away older new)" "line 1|line 2|line 3|"
+
 # ---- pocket log ----
 check "log: the last 20 by default, newest last" "$("$pocket" log | wc -l | tr -d ' '):$("$pocket" log | tail -n 1)" "20:$(last)"
 check "log 3: the last 3" "$("$pocket" log 3)" "$(tail -n 3 "$LOG")"
