@@ -3,6 +3,7 @@
 # `pocket log [n]` to read it. Run with:
 #   bash tests/test-tap-log.sh
 # The temp dir is short on purpose, as in test-run.sh: the secret filter refuses a long run of path characters.
+# shellcheck disable=SC2010,SC2012,SC2016,SC2034,SC2086,SC2097,SC2098,SC2329 # test code: ls output is matched by name on purpose, and the single quotes, unquoted pid lists, stand-in functions and one-command assignments are the cases under test
 set -u
 export POCKET_NOTIFY=none
 here=$(cd "$(dirname "$0")" && pwd)

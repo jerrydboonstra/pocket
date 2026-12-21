@@ -7,14 +7,15 @@
 # values, as the words they hold, without a shell.
 #
 #   cfg_state_dir cfg_run_limit cfg_kill_grace cfg_notify cfg_notify_host cfg_notify_command cfg_scratch_prefixes
-#   cfg_shortcut_name cfg_attach_command cfg_attach_app cfg_handoff_app cfg_push_backend cfg_push_user_key_command cfg_push_app_token_command
+#   cfg_shortcut_name cfg_attach_command cfg_attach_app cfg_handoff_app cfg_push_backend cfg_push_user_key_command cfg_push_app_token_command cfg_tell_command
 #   cfg_deny   the deny file's entries, in order (an array; read it as ${cfg_deny[@]+"${cfg_deny[@]}"})
 #
-# Precedence: built-in default < config file < environment. A key's environment name is POCKET_ plus the key in upper
+# Precedence: built-in default < config file < environment. The one exception is tell_command: it is read only from
+# the config file in the account's own home folder, never from the environment, a file POCKET_CONFIG names, or HOME. A key's environment name is POCKET_ plus the key in upper
 # case; an empty value counts as unset. The PHONE_* names of the older phone script are read as aliases during 0.1.x, and
 # POCKET_* beats PHONE_*.
 
-_POCKET_KEYS="state_dir run_limit kill_grace notify notify_host notify_command scratch_prefixes shortcut_name attach_command attach_app handoff_app push_backend push_user_key_command push_app_token_command"
+_POCKET_KEYS="state_dir run_limit kill_grace notify notify_host notify_command scratch_prefixes shortcut_name attach_command attach_app handoff_app push_backend push_user_key_command push_app_token_command tell_command"
 
 _pocket_warn() { printf 'pocket: %s\n' "$(printf '%s' "$1" | tr -d '[:cntrl:]')" >&2; }
 _pocket_bad() { printf 'pocket: bad config: %s\n' "$(printf '%s' "$1" | tr -d '[:cntrl:]')" >&2; return 2; }
@@ -113,6 +114,11 @@ _pocket_check_values() {
     ''|/*) ;;
     *) _pocket_bad "notify_command must be an absolute path (no ~ or \$HOME), not '$cfg_notify_command'"; return 2 ;;
   esac
+  case $cfg_tell_command in *[[:cntrl:]]*) _pocket_bad "tell_command has a control character"; return 2 ;; esac
+  case $cfg_tell_command in
+    ''|/*) ;;
+    *) _pocket_bad "tell_command must be an absolute path (no ~ or \$HOME)"; return 2 ;;
+  esac
   if [ "$cfg_notify" = command ]; then
     [ -n "$cfg_notify_host" ] || { _pocket_bad "notify=command needs notify_host"; return 2; }
     [ -n "$cfg_notify_command" ] || { _pocket_bad "notify=command needs notify_command"; return 2; }
@@ -159,6 +165,15 @@ _pocket_read_deny() {  # path
   return 0
 }
 
+# The account's own home folder, from the user database: HOME is the caller's to set. Tests append a redefinition of this
+# function to a temporary copy of this file (nothing else in pocket reads it).
+_pocket_account_home() {
+  local u h
+  u=$(/usr/bin/id -un) && [[ $u =~ ^[A-Za-z0-9._][A-Za-z0-9._-]*$ ]] || return 1   # not through PATH; a name can't be `-` or `+`
+  h=$(eval "printf '%s' ~$u" 2>/dev/null) || return 1
+  case $h in /?*) printf '%s' "$h" ;; *) return 1 ;; esac
+}
+
 pocket_config_load() {
   local uid
   uid=$(id -u) || { _pocket_bad "cannot read your user id"; return 2; }
@@ -176,12 +191,16 @@ pocket_config_load() {
   # shellcheck disable=SC2034 # consumed by bin/pocket
   cfg_handoff_app=com.crystalnix.ServerAuditor   # Termius on iPhone and iPad (App Store lookup id 549039908)
   cfg_push_backend=pushover
+  cfg_tell_command=
   # shellcheck disable=SC2034 # read by name in bin/pocket
   cfg_push_user_key_command=
   # shellcheck disable=SC2034 # read by name in bin/pocket
   cfg_push_app_token_command=
   _pocket_read_config "${POCKET_CONFIG:-$HOME/.config/pocket/config}" || return 2
   _pocket_read_env
+  # tell_command runs a program with no tap, so only the account's own config file sets it: not POCKET_TELL_COMMAND, not
+  # a file POCKET_CONFIG names, and not the folder HOME names, all of which the caller chooses.
+  cfg_tell_command=$( cfg_tell_command=; local acct; acct=$(_pocket_account_home) && _pocket_read_config "$acct/.config/pocket/config" > /dev/null 2>&1 && printf '%s' "$cfg_tell_command" )
   case $cfg_state_dir in '~/'*) cfg_state_dir=$HOME/${cfg_state_dir#??} ;; esac
   _pocket_check_values || return 2
   _pocket_read_deny "${POCKET_DENY:-$HOME/.config/pocket/deny}" || return 2

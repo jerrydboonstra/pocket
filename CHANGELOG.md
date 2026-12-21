@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.0.3 (2026-12-19)
+
+**Your shortcuts:** nothing to do.
+
+### Approving from the phone
+
+- Full command shows pocket's counts right above the command, and under it a footer: the network commands it names, a pipe into a shell, and the start of the hash `pocket show` prints. These lines state what pocket found and never call a command safe or risky.
+- A recursive `rm` in a scratch folder is judged by where its path leads: one that reaches outside the scratch folders through a link is refused, at ask and again at Go.
+- An empty `scratch_prefixes` in your config file now means no folder counts as scratch, so a recursive `rm` is refused, not let through as scratch.
+- Each tap that can change something (Go, Skip, Copy, on and off) adds a line to `taps.log`, and `pocket log [n]` prints the last ones.
+
+### Queueing from a session
+
+- `pocket result <id> --wait [seconds]` waits until the entry has finished, then prints the result and exits with a code a script can use.
+- `pocket ask --when-done <session>` tells that session when the entry has finished, so it needn't poll. Pocket delivers the message with the `tell_command` program set in your own config file, or adds a line to `tells.log` when none is set. The Pocket skill shows it.
+
+### Docs
+
+- Reference says what the never-queue list can't see: it reads only the queued text, not settings from files or a command's input.
+
+### Contributing
+
+- CONTRIBUTING gives the merge order: ready pull requests merge before a release, pull requests that change the same files stack, and a branch rebases when `main` moves.
+
 ## 1.0.2 (2026-12-18)
 
 **Your shortcuts:** nothing to do.

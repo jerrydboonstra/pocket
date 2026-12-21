@@ -25,6 +25,7 @@ TITLE_WHY=80           # characters of the why in a notification's title; the ca
 BUTTONS='Go runs it · Skip drops it'
 HANDOFF_BUTTONS='Copy puts it on your clipboard · Skip drops it'   # a handoff: Go never runs it, you paste it
 HANDOFF_NEEDS='Needs the current Pocket Shortcut'   # a handoff's push says so: an older Shortcut offers Go, which refuses it
+WHEN_DONE_RE='^[A-Za-z0-9][A-Za-z0-9._:@-]{0,79}$'   # a session --when-done may name
 OLD_SHORTCUT='This needs the current Pocket Shortcut: update it (see docs/phone.md, Replacing a shortcut).'
 
 # Everything the config sets, called once it has loaded and before any verb runs.
@@ -40,8 +41,11 @@ use_config() {
   FLAG=$STATE_DIR/flag
   RUN_DIR=$STATE_DIR/run
   TAP_LOG=$STATE_DIR/taps.log
+  TELL_LOG=$STATE_DIR/tells.log
   LIMIT=$cfg_run_limit          # seconds a run may take
   GRACE=$cfg_kill_grace         # seconds between TERM and KILL
+  WD_LIMIT=${POCKET_WHEN_DONE_LIMIT:-60}                 # seconds a tell_command may take (test hook)
+  [[ $WD_LIMIT =~ ^[1-9][0-9]{0,8}$ ]] || WD_LIMIT=60
   SCRATCH_PREFIXES=$cfg_scratch_prefixes
   NOTIFY_SSH=${POCKET_NOTIFY_SSH:-${PHONE_NOTIFY_SSH:-ssh}}      # test hooks; sessions that call ask set them at their own risk
   NOTIFY_LIMIT=${POCKET_NOTIFY_LIMIT:-${PHONE_NOTIFY_LIMIT:-40}} # seconds before the send is abandoned
@@ -493,10 +497,35 @@ deny_global() {  # a simple command's words from its command word; prints the pa
 
 # A glob counts as leaving: bash before 5.2 (a Mac's /bin/bash is 3.2) expands .? and .* to .., and a * or [ can match
 # a name the text does not show.
-in_scratch() {  # a path the recursive rm names: under the scratchpad, with no .., no glob and nothing left to expand
-  local p=$1 s
+# debt: the text is judged by where it leads (resolve_path), but a link can still change between the tap's check and the run. The
+# ceiling is that only the user's own sessions write in scratch; the upgrade path is running rm with the resolved path.
+resolve_path() {  # an absolute path; prints where it leads: the whole path when it exists, else its deepest existing ancestor with the rest appended
+  local p=$1 rest='' base
+  command -v realpath >/dev/null 2>&1 || return 1   # no way to tell where a path leads: the caller counts it as outside
+  while [ "${#p}" -gt 1 ] && [ "${p%/}" != "$p" ]; do p=${p%/}; done
+  while [ ! -e "$p" ] && [ ! -L "$p" ]; do
+    rest=/${p##*/}$rest
+    p=${p%/*}
+    [ -n "$p" ] || return 1
+  done
+  base=$(realpath "$p" 2>/dev/null) && [ -n "$base" ] || return 1
+  printf '%s%s\n' "$base" "$rest"
+}
+
+# A final component that is itself a link leading outside is refused too, though rm would remove only the link: the safe side, kept simple.
+in_scratch() {  # a path the recursive rm names: under the scratchpad, with no .., no glob and nothing left to expand, and leading nowhere else
+  local p=$1 s r rs
+  s=   # an empty prefix list never runs the loop below; under set -u an unset s would abort and the deny would read that as no match
   case $p in *'$'*|*'..'/*|*/'..'|'..'|*[\*\?\[]*) return 1 ;; esac
-  for s in $SCRATCH_PREFIXES; do [[ $p == "$s"?* ]] && return 0; done
+  for s in $SCRATCH_PREFIXES; do [[ $p == "$s"?* ]] && break; s=; done
+  [ -n "$s" ] || return 1
+  r=$(resolve_path "$p") || return 1
+  # each prefix is resolved the same way (a Mac's /tmp is a link to /private/tmp); one that does not exist matches nothing
+  for s in $SCRATCH_PREFIXES; do
+    [ -d "$s" ] || continue
+    rs=$(resolve_path "$s") || continue
+    [[ $r == "$rs"/?* ]] && return 0
+  done
   return 1
 }
 
@@ -1173,13 +1202,14 @@ record_push() {  # id rc errfile [off: it ended well and sent nothing]
 }
 
 verb_ask() {
-  local item='' who='' why='' label='' does='' mark='' field id n reason old='' kind=ask cwd='' has_cwd='' quoted_cwd
+  local item='' who='' why='' label='' does='' mark='' field id n reason old='' kind=ask cwd='' has_cwd='' quoted_cwd when_done='' has_when_done=''
   while [ $# -gt 0 ]; do
     if [ "$1" = --handoff ]; then kind=handoff; shift; continue; fi   # a flag: Go never runs this entry; the phone copies it
     [ $# -ge 2 ] || refuse "ask: $1 needs a value"
     case $1 in
       --item) item=$2 ;; --who) who=$2 ;; --why) why=$2 ;;
       --cwd) cwd=$2; has_cwd=yes ;;
+      --when-done) when_done=$2; has_when_done=yes ;;
       --label) [[ $2 =~ $LABEL_RE ]] || refuse_tap "ask: --label must be 1 to 12 letters, digits or '-'"
         label=$2 ;;
       --does) ! hidden_chars "$2" || refuse_tap "ask: --does has an invisible or direction-changing Unicode character"
@@ -1198,6 +1228,10 @@ verb_ask() {
     [[ $cwd = /* ]] || refuse "ask: --cwd must be an absolute path"
     [ ${#cwd} -le "$MAX_TEXT" ] || refuse "ask: --cwd is over $MAX_TEXT bytes"
     [[ $cwd != *[[:cntrl:]]* ]] || refuse "ask: --cwd must be one line without control characters"
+  fi
+  if [ -n "$has_when_done" ]; then
+    [ "$kind" = ask ] || refuse "ask: --when-done does not go with --handoff: pocket never learns how a handoff went"
+    reason=$(when_done_problem "$when_done") && refuse "ask: --when-done $reason"
   fi
   [[ $item =~ ^[a-z0-9][a-z0-9-]{0,80}$ ]] || refuse "ask: --item must be a queue item id"
   [[ $who =~ $WHO_RE ]] || refuse "ask: --who must be a session name"
@@ -1274,12 +1308,18 @@ verb_ask() {
   trap '' PIPE
   { ln "$tmp.meta" "$RUN_DIR/$id.meta" && ln "$tmp" "$RUN_DIR/$id.cmd"; } || refuse "$unwritten"
   chmod 444 "$RUN_DIR/$id.meta" "$RUN_DIR/$id.cmd"
+  # before the status, so no entry ever waits without its record
+  if [ -n "$has_when_done" ]; then
+    ( umask 077; set -C; printf '%s\n%s\n' "$when_done" "$LIMIT" > "$RUN_DIR/$id.whendone" ) || refuse "$unwritten"
+  fi
   echo pending > "$RUN_DIR/$id.status" || refuse "$unwritten"
   if [ -n "$old" ]; then
     held=                                     # the old entry stays locked, whatever happens next
     end_entry "$old" superseded "$id" ||
       echo "pocket: ask: $id is queued; $old could not be marked replaced, but its lock keeps it from running" >&2
   fi
+  [ -z "$has_when_done" ] || detach whendone_waiter "$id"
+  detach whendone_catch_up
   echo "$id"
   # the phone's card shows CARD_LINE characters of each line: say so, so a caller can shorten its own (the ask still waits)
   if [ -n "$does" ]; then
@@ -1360,6 +1400,7 @@ count_line() {  # text; each newline ends a line and text after the last one is 
   printf '%s line%s · %s byte%s\n' "$n" "$([ "$n" -eq 1 ] || echo s)" "$b" "$([ "$b" -eq 1 ] || echo s)"
 }
 # the words of a text, one a line: quotes and backslashes dropped, split at whitespace and shell punctuation
+# shellcheck disable=SC2020 # a set of characters, each turned into a newline, is what is wanted
 footer_words() { printf '%s\n' "$1" | tr -d "\"'\\\\" | tr '|&;()<>`{}$=\t ' '\n\n\n\n\n\n\n\n\n\n\n\n\n\n' | grep -v '^$'; }
 # pipe_shell: reads a text and succeeds when a | or |& leads to sh, bash or zsh. Words, not a parser. Quotes and
 # backslashes go from each word, but a | inside quotes still counts; an escaped \| does not, and a quote or backslash
@@ -1629,7 +1670,7 @@ verb_run() {
 stopped_note() { printf 'stopped at the run limit (%s s), not finished: run it from a terminal' "$(cat "$RUN_DIR/$1.stopped")"; }
 
 # What / Why / Do first (plain text: Show Result renders no markup), then the status, exit code and output set apart.
-print_result() {  # id [status]: with a status already read, it prints that reading
+print_result() {  # id [status [when-done]]: with a status already read, it prints that reading
   local st what next
   if [ $# -ge 2 ]; then st=$2; else st=$(status_of "$1"); fi
   what=$st
@@ -1659,10 +1700,15 @@ print_result() {  # id [status]: with a status already read, it prints that read
   [ -f "$RUN_DIR/$1.rc" ] && echo "exit $(cat "$RUN_DIR/$1.rc")"
   # cleaned here too: a record kept by an older pocket still holds what it was given
   [ -f "$RUN_DIR/$1.push" ] && printf '%s\n' "$(LC_ALL=C tr -d '[:cntrl:]' < "$RUN_DIR/$1.push" | clean_text)"
+  # only `result` asks for it: the reports a tap sends the phone never name the asker's command
+  [ "${3-}" != when-done ] || whendone_line "$1"
   # cleaned, as the full view: kept output must not move the cursor, recolour the screen or reorder what is read
   if [ -f "$RUN_DIR/$1.out" ]; then echo "--- output"; clean_text < "$RUN_DIR/$1.out"; fi
 }
-verb_result() { need_id "$1"; entry_exists "$1"; quiet_pipe print_result "$1"; }
+verb_result() {
+  need_id "$1"; entry_exists "$1"; detach whendone_catch_up
+  quiet_pipe print_result "$1" "$(status_of "$1")" when-done
+}
 
 # Whether an entry has finished: the one place that decides it. Prints the exit code a wait ends with and returns 0 once
 # it has, returns 1 while it can still change, and 2 when the entry is gone. done and failed end with the command's own
@@ -1691,12 +1737,11 @@ finished_code() {  # id [status [seconds seen empty]]
     *) echo 125 ;;
   esac
 }
-# result <id> --wait [seconds]: checks about once a second until the entry has finished, then prints what result prints
-# and exits with finished_code's code. With seconds, it gives up after that long: the result as it stands, exit 124.
-verb_result_wait() {  # id [seconds]
-  local id=$1 deadline='' st code fin settled=no late=no now empty_since='' empty_for
-  need_id "$id"; entry_exists "$id"
-  if [ $# -ge 2 ]; then deadline=$(( $(date +%s) + 10#$2 )); fi
+# The one wait: checks about once a second until the entry has finished. 0: finished, WAITED_ST the status read and
+# WAITED_CODE finished_code's code; 124: the deadline (epoch seconds) passed first, WAITED_ST as it stands; 2: gone.
+# It prints nothing, so `result --wait` and the --when-done waiter share it.
+wait_finished() {  # id [deadline]
+  local id=$1 deadline=${2-} st code fin settled=no late=no now empty_since='' empty_for
   while :; do
     # one reading of the status per look: the code and the printed result both come from it
     st=$(status_of "$id")
@@ -1704,20 +1749,218 @@ verb_result_wait() {  # id [seconds]
     empty_for=0
     if [ -z "$st" ]; then now=$(date +%s); empty_since=${empty_since:-$now}; empty_for=$(( now - empty_since )); else empty_since=''; fi
     code=$(finished_code "$id" "$st" "$empty_for"); fin=$?
+    WAITED_ST=$st WAITED_CODE=$code
     case $fin in
-      2) refuse_tap "$NO_ENTRY" ;;
+      2) return 2 ;;
       0) # a run just past its end may be writing its result: give it a few seconds, once, then look again
          if [ "$settled" = no ] && [ "$st" = running ]; then settled=yes; sleep "$WAIT_SETTLE"; continue; fi
-         quiet_pipe print_result "$id" "$st"; exit "$code" ;;
+         return 0 ;;
     esac
     # -gt: the clock counts whole seconds, so -ge could give up up to a second early. An empty reading is most likely a
-    # status being rewritten: rather than print it, look once more.
+    # status being rewritten: rather than report it, look once more.
     if [ -n "$deadline" ] && [ "$(date +%s)" -gt "$deadline" ]; then
-      if [ -n "$st" ] || [ "$late" = yes ]; then quiet_pipe print_result "$id" "$st"; exit 124; fi
+      if [ -n "$st" ] || [ "$late" = yes ]; then return 124; fi
       late=yes
     fi
     sleep 1
   done
+}
+# result <id> --wait [seconds]: waits until the entry has finished, then prints what result prints and exits with
+# finished_code's code. With seconds, it gives up after that long: the result as it stands, exit 124.
+verb_result_wait() {  # id [seconds]
+  local id=$1 deadline='' rc
+  need_id "$id"; entry_exists "$id"; detach whendone_catch_up
+  if [ $# -ge 2 ]; then deadline=$(( $(date +%s) + 10#$2 )); fi
+  wait_finished "$id" "$deadline"; rc=$?
+  [ "$rc" -ne 2 ] || refuse_tap "$NO_ENTRY"
+  quiet_pipe print_result "$id" "$WAITED_ST" when-done
+  [ "$rc" -eq 124 ] || rc=$WAITED_CODE
+  exit "$rc"
+}
+
+# ---- --when-done: a session to tell once the entry has finished, never on the phone's say ----
+# <id>.whendone (the session name and the run limit at ask), <id>.whendone.fired (`fired` or `gave up`, created once:
+# whoever fails to create it does nothing), <id>.whendone.log (redacted output of the user's tell_command) and
+# <id>.whendone.rc (the exit code, `stopped <seconds>`, or `logged` / `not logged` when tell_command is unset). The only
+# thing the asker supplies is the session name, checked again when it fires. The message is pocket's own.
+when_done_problem() {  # session name; prints the reason and returns 0 when it may not be used
+  [ -n "$1" ] || { echo "is empty"; return 0; }
+  [[ $1 =~ $WHEN_DONE_RE ]] || { echo "must be a session name: 1 to 80 letters, digits or . _ : @ -, starting with a letter or digit"; return 0; }
+  return 1
+}
+# Runs a function on its own: its own process group and no standard or spare descriptor of the caller's, so nothing that
+# reads pocket's output waits for it. PIPE goes back to its default, since ask ignores it.
+detach() {
+  set -m
+  ( trap - PIPE; flush_unread; "$@" ) < /dev/null > /dev/null 2>&1 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &
+  disown $! 2>/dev/null
+  set +m
+}
+mtime_of() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null; }
+# A record pocket can trust to read: a plain file of the user's own, not a link to one.
+whendone_readable() { [ -f "$RUN_DIR/$1.whendone" ] && [ ! -L "$RUN_DIR/$1.whendone" ] && test -O "$RUN_DIR/$1.whendone"; }
+whendone_limit() {  # id; the run limit recorded at ask, else the configured one
+  local v=''
+  ! whendone_readable "$1" || v=$(sed -n 2p "$RUN_DIR/$1.whendone")
+  [[ $v =~ ^[1-9][0-9]{0,8}$ ]] || v=$LIMIT
+  echo "$v"
+}
+# When a waiter stops waiting: MAX_AGE, the run limit and a minute after the entry was queued; for a run that started, at
+# least a minute after its own end too.
+whendone_give_up() {  # id fallback-created
+  local created started limit grace extra until end
+  created=$(meta_get "$1" created)
+  [[ $created =~ ^[0-9]{1,12}$ ]] || created=$2
+  limit=$(whendone_limit "$1")
+  until=$(( 10#$created + MAX_AGE + limit + 60 ))
+  if read -r started limit grace extra 2>/dev/null < "$RUN_DIR/$1.started" &&
+      [[ $started =~ ^[0-9]{1,12}$ && $limit =~ ^[1-9][0-9]{0,8}$ && $grace =~ ^[1-9][0-9]{0,8}$ && -z $extra ]]; then
+    end=$(( 10#$started + limit + grace + WAIT_SETTLE + 60 ))
+    [ "$end" -le "$until" ] || until=$end
+  fi
+  echo "$until"
+}
+# The once: noclobber opens with O_EXCL, as take_lock's plain path does.
+whendone_claim() { ( set -C; printf '%s\n' "$2" > "$RUN_DIR/$1.whendone.fired" ) 2>/dev/null; }   # id word
+whendone_waiter() {  # id
+  local id=$1 born rc until look
+  unset SSH_ORIGINAL_COMMAND SSH_CONNECTION SSH_CLIENT SSH_TTY BASH_ENV
+  born=$(date +%s)
+  while :; do
+    # in stretches of 10 s, so a run that started since, or an edited record, moves the deadline
+    until=$(whendone_give_up "$id" "$born"); look=$(( $(date +%s) + 10 ))
+    [ "$until" -le "$look" ] || until=$look
+    wait_finished "$id" "$until"; rc=$?
+    case $rc in
+      0) whendone_fire "$id" "$WAITED_ST" "$WAITED_CODE"; return ;;
+      124)
+         [ "$(whendone_give_up "$id" "$born")" -gt "$(date +%s)" ] || { whendone_claim "$id" 'gave up'; return; } ;;
+      *) return ;;
+    esac
+  done
+}
+# For a waiter that died (a reboot, a logout): every ask and result from a shell starts one of these.
+# debt: an asker who never runs pocket again after a reboot never hears, and each call reads the whole run folder once;
+# the upgrade is a launchd or systemd timer.
+whendone_catch_up() {
+  [ -z "${SSH_ORIGINAL_COMMAND+x}" ] || return 0   # never on the device's say
+  unset SSH_CONNECTION SSH_CLIENT SSH_TTY BASH_ENV
+  local f id created now
+  set +f
+  for f in "$RUN_DIR"/*.whendone; do
+    id=${f##*/}; id=${id%.whendone}
+    [[ $id =~ ^[0-9a-f]{8}$ ]] || continue
+    [ ! -e "$RUN_DIR/$id.whendone.fired" ] || continue
+    created=$(meta_get "$id" created); now=$(date +%s)
+    [[ $created =~ ^[0-9]{1,12}$ ]] || continue
+    [ $(( now - 10#$created )) -lt $(( MAX_AGE + $(whendone_limit "$id") + 86400 )) ] || continue
+    finished_code "$id" > /dev/null || continue
+    ! wait_finished "$id" "$now" || whendone_fire "$id" "$WAITED_ST" "$WAITED_CODE"
+  done
+}
+whendone_fire() {  # id status code
+  local id=$1 st=$2 code=$3 record=$RUN_DIR/$1.whendone log=$RUN_DIR/$1.whendone.log
+  local session='' limit='' extra='' problem='' ending item msg work pid reader watchdog rc result _
+  if ! whendone_readable "$id"; then
+    problem="its record is not a plain file of yours"
+  else
+    { IFS= read -r session; IFS= read -r limit; IFS= read -r extra; } < "$record"
+    if [ -n "$extra" ]; then problem="its record is from an older pocket"
+    elif ! [[ $limit =~ ^[1-9][0-9]{0,8}$ ]]; then problem="its record was changed after ask wrote it"
+    else problem=$(when_done_problem "$session") && problem="the session name $problem"; fi
+  fi
+  if [ -n "$problem" ]; then
+    whendone_claim "$id" 'gave up' || return 0
+    rm -f "$log"
+    ( umask 077; set -C; printf 'pocket: not told: %s\n' "$problem" | redact > "$log" )
+    return 0
+  fi
+  case $st in
+    running) ending='cut-short' ;;
+    done|failed|skipped|withdrawn|superseded|refused|expired) ending=$st ;;
+    *) ending=unknown ;;
+  esac
+  item=$(meta_get "$id" item); [[ $item =~ ^[a-z0-9][a-z0-9-]{0,80}$ ]] || item='?'
+  msg="pocket $id ($item): $ending, exit $code"
+  if [ -z "$cfg_tell_command" ]; then   # the default: a line in tells.log and nothing else
+    whendone_claim "$id" fired || return 0
+    if tells_log_append "$session $msg"; then result=logged; else result='not logged'; fi
+    echo "$result" > "$RUN_DIR/$id.whendone.rc.tmp" && mv "$RUN_DIR/$id.whendone.rc.tmp" "$RUN_DIR/$id.whendone.rc"
+    return 0
+  fi
+  # set up before the claim: if this fails, a later catch-up can still tell
+  work=$(mktemp -d "$RUN_DIR/$id.wd.XXXXXX") || return 0
+  mkfifo "$work/pipe" || { rm -rf "$work"; return 0; }
+  whendone_claim "$id" fired || { rm -rf "$work"; return 0; }
+  rm -f "$log"
+  ( umask 077; set -C; : > "$log" ) || { rm -rf "$work"; return 0; }
+  chmod 600 "$log"
+  set -m                                            # the reader and the command each get their own process group
+  # The output is redacted on its way to disk, so the raw text never has a file. One byte past the cap marks a cut; the
+  # rest is read and thrown away, so the command never blocks on a full pipe.
+  ( exec < "$work/pipe"
+    head -c $(( MAX_RAW_KB * 1024 )) | redact | { head -c $(( MAX_OUT + 1 )) >> "$log"; cat > /dev/null; }
+    cat > /dev/null ) 2> /dev/null &
+  reader=$!
+  ( umask "$CALLER_UMASK"
+    cd -- "$HOME" || exit 1
+    # the environment a run gets, whoever fires it: the caller's LC_ALL, the run's PATH, none of the door's variables
+    exec env -u LC_ALL -u SSH_ORIGINAL_COMMAND -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY -u BASH_ENV \
+      ${CALLER_LC_ALL_SET:+"LC_ALL=$CALLER_LC_ALL"} \
+      PATH="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$HOME/.local/bin" \
+      POCKET_ID="$id" POCKET_EXIT="$code" POCKET_ENDING="$ending" POCKET_ITEM="$item" POCKET_SESSION="$session" \
+      "$cfg_tell_command" "$session" "$msg" ) < /dev/null > "$work/pipe" 2>&1 &
+  pid=$!
+  set +m
+  # as a run's watchdog: a command that has already ended keeps its own exit code
+  ( sleep "$WD_LIMIT"; kill -0 "$pid" 2>/dev/null || exit 0
+    case $(ps -o stat= -p "$pid" 2>/dev/null) in
+      Z*) exit 0 ;;
+      '') kill -0 "$pid" 2>/dev/null || exit 0 ;;
+    esac
+    : > "$work/timedout"; kill -TERM -- "-$pid" 2>/dev/null; sleep "$GRACE"; kill -KILL -- "-$pid" 2>/dev/null ) 2>/dev/null &
+  watchdog=$!
+  disown "$watchdog" 2>/dev/null
+  { wait "$pid"; rc=$?; } 2>/dev/null
+  pkill -P "$watchdog" 2>/dev/null; kill "$watchdog" 2>/dev/null
+  kill -KILL -- "-$pid" 2>/dev/null                 # anything the command left behind
+  for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$reader" 2>/dev/null || break; sleep 0.1; done
+  { kill -KILL -- "-$reader"; wait "$reader"; } 2>/dev/null
+  if [ "$(wc -c < "$log" | tr -d ' ')" -gt "$MAX_OUT" ]; then
+    ( umask 077; { head -c "$MAX_OUT" "$log"; printf '\n[output cut at %s KB]\n' $(( MAX_OUT / 1024 )); } > "$work/cut" ) && mv "$work/cut" "$log"
+  fi
+  if [ -e "$work/timedout" ]; then result="stopped $WD_LIMIT"; else result=$rc; fi
+  echo "$result" > "$work/rc" && mv "$work/rc" "$RUN_DIR/$id.whendone.rc"
+  rm -rf "$work"
+}
+# The default delivery: one line, `<UTC time> <session> <message>`, in tells.log. Made private like taps.log; only a
+# missing file or a plain file of yours is written to.
+# debt: tells.log is never rolled; add the tap log's roll if it grows past a few MB.
+tells_log_append() {  # text
+  local now
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ) || return 1
+  if [ -e "$TELL_LOG" ] || [ -L "$TELL_LOG" ]; then plain_file "$TELL_LOG" && test -O "$TELL_LOG" || return 1; fi
+  ( umask 077; printf '%s %s\n' "$now" "$1" >> "$TELL_LOG" ) 2>/dev/null || return 1
+  chmod go-rwx "$TELL_LOG" 2>/dev/null
+  return 0
+}
+# The one line `result` adds for an entry with --when-done.
+whendone_line() {  # id
+  local rc='' word='' since
+  [ -e "$RUN_DIR/$1.whendone" ] || [ -L "$RUN_DIR/$1.whendone" ] || return 0
+  ! [ -f "$RUN_DIR/$1.whendone.rc" ] || rc=$(cat "$RUN_DIR/$1.whendone.rc")
+  if [[ $rc =~ ^stopped\ ([0-9]{1,9})$ ]]; then echo "when-done: stopped after ${BASH_REMATCH[1]} s"
+  elif [ "$rc" = logged ]; then echo "when-done: written to tells.log"
+  elif [ "$rc" = 'not logged' ]; then echo "when-done: could not write tells.log"
+  elif [[ $rc =~ ^[0-9]{1,3}$ ]]; then echo "when-done: ran, exit $rc"
+  elif [ ! -e "$RUN_DIR/$1.whendone.fired" ]; then echo "when-done: not run yet"
+  else
+    word=$(cat "$RUN_DIR/$1.whendone.fired" 2>/dev/null)
+    since=$(mtime_of "$RUN_DIR/$1.whendone.fired")
+    if [ "$word" = 'gave up' ]; then echo "when-done: gave up"
+    elif [[ $since =~ ^[0-9]+$ ]] && [ $(( $(date +%s) - since )) -lt $(( WD_LIMIT + GRACE + 10 )) ]; then echo "when-done: running"
+    else echo "when-done: no result recorded"; fi      # a reboot or a kill took whoever was running it
+  fi
 }
 
 # ---- the tap log: one line in state_dir/taps.log for each run, skip, copy, on and off from the device ----
@@ -1817,7 +2060,9 @@ tap_log_roll() {
     rolled=$STATE_DIR/taps-rolled-$stamp.log
     # The rolled files this roll removes are chosen now, before the rename: one that another tap rolls while this one
     # is stopped after its rename is never in the list.
-    set +f; files=("$STATE_DIR"/$TAP_ROLLED_GLOB); set -f
+    set +f
+    # shellcheck disable=SC2206 # the unquoted glob is the point: it lists the rolled logs
+    files=("$STATE_DIR"/$TAP_ROLLED_GLOB); set -f
     # no time, no roll: any other name would be one that log never reads and no roll removes
     if [[ $stamp =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{6}Z$ ]] && [ ! -e "$rolled" ] && [ ! -L "$rolled" ] &&
        tap_log_private && tap_roll_held "$slot" && mv -f -- "$TAP_LOG" "$rolled"; then
@@ -1878,7 +2123,9 @@ tap_logged() {  # the EXIT trap: the tap keeps its own exit code
 verb_log() {
   local n=${1-20} f rolled='' files out
   [[ $n =~ ^[1-9][0-9]{0,8}$ ]] || refuse "log takes: [n], a whole number above zero"
-  set +f; files=("$STATE_DIR"/$TAP_ROLLED_GLOB); set -f
+  set +f
+  # shellcheck disable=SC2206 # the unquoted glob is the point: it lists the rolled logs
+  files=("$STATE_DIR"/$TAP_ROLLED_GLOB); set -f
   for f in "${files[@]}"; do if plain_file "$f"; then rolled=$f; fi; done   # the names sort by time
   out=$( { if [ -n "$rolled" ]; then cat -- "$rolled"; fi; if plain_file "$TAP_LOG"; then cat -- "$TAP_LOG"; fi; } | tr -d '\000-\010\013-\037\177' | tail -n "$n")   # no control bytes, as result shows output
   if [ -z "$out" ]; then echo "no taps logged yet"; else printf '%s\n' "$out"; fi
@@ -2182,7 +2429,7 @@ if [ "$verb" = version ]; then
   exit 0
 fi
 
-# ---- the config: every verb loads and checks it first (POCKET_LIB is a test hook) ----
+# ---- the config: every verb loads and checks it first ----
 # A config that does not load ends every verb with exit 2, but `where`: a hook asks it on every prompt, so it answers
 # `unknown bad config` and exits 0, with the reason still on stderr.
 no_config() {
@@ -2190,8 +2437,28 @@ no_config() {
   exit 2
 }
 [ "$verb" != where ] || [ $# -eq 0 ] || refuse "where takes no arguments"
-lib=$HOME/.local/share/pocket/lib
-[ "$mode" = ssh ] || lib=${POCKET_LIB:-$lib}
+# Local calls load the lib folder that sits beside this script (a checkout, a test tree, or the install's own layout),
+# else the one installed under the account's own home folder from the user database. Neither the environment nor HOME picks it, since the caller sets
+# both. Over ssh the home folder is the one sshd set.
+if [ "$mode" = ssh ]; then
+  lib=$HOME/.local/share/pocket/lib
+else
+  self=${BASH_SOURCE[0]}
+  while [ -L "$self" ]; do
+    link=$(/usr/bin/readlink "$self") || break
+    case $link in /*) self=$link ;; *) self=${self%/*}/$link ;; esac
+  done
+  case $self in */*) self_dir=${self%/*} ;; *) self_dir=. ;; esac
+  if [ -r "$self_dir/../lib/config.sh" ]; then
+    lib=$self_dir/../lib
+  elif [ -r "$self_dir/../share/pocket/lib/config.sh" ]; then   # an install: ~/.local/bin/pocket, ~/.local/share/pocket/lib
+    lib=$self_dir/../share/pocket/lib
+  else
+    acct_user=$(/usr/bin/id -un) && [[ $acct_user =~ ^[A-Za-z0-9._][A-Za-z0-9._-]*$ ]] || acct_user=nobody
+    acct_home=$(eval "printf '%s' ~$acct_user" 2>/dev/null) || acct_home=/nonexistent
+    lib=$acct_home/.local/share/pocket/lib
+  fi
+fi
 [ -r "$lib/config.sh" ] || { echo "pocket: $lib/config.sh is missing: run pocket's install.sh" >&2; no_config; }
 # shellcheck source=../lib/config.sh
 . "$lib/config.sh"

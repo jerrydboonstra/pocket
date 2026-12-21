@@ -62,7 +62,29 @@ If pocket was cut short and the run's start plus its run limit and grace period 
 - **An empty status:** pocket rewrites a status file by emptying it first, so a wait that sees it empty looks again. One the wait has seen empty at every look for more than 5 seconds is damaged, and ends the wait with 125. If the status is empty just as a wait with a number gives up, it looks once more a second later, so the wait can end a second past its number.
 - **One reading:** the printed `status` line and the exit code come from the same reading of the status, so a run that finishes as the wait looks is never printed with one status and the exit code of another.
 - **The codes can overlap:** a command can exit 124 or 125 itself, and a run stopped at the run limit is recorded as 124. Read the `status` line, and for a run the `Do:` line, to tell them apart.
-- **It changes nothing:** a wait writes nothing but what every read does: a pending entry past its 4 hours is marked `expired`.
+- **It changes nothing else:** a wait writes to the entry nothing but what every read does: a pending entry past its 4 hours is marked `expired`. It can tell a `--when-done` session that was left waiting (below).
+
+**Being told the result.** `pocket ask --when-done <session>` tells a session, once, when the entry has finished, so the session that asked needn't poll. The value is a session name (letters, digits and `. _ : @ -`, at most 80, starting with a letter or digit), such as `mac:planner-n12`. Pocket writes the message itself, from the entry's own record: `pocket <id> (<item>): <ending>, exit <code>`. `<ending>` is `done`, `failed`, `skipped`, `withdrawn`, `superseded`, `refused`, `expired` or `cut-short`; `unknown` for a status pocket doesn't know. Nothing the asker writes reaches the message but the session name and the item, which `ask` has checked.
+
+- **How it is delivered is your setting, not the asker's.** With `tell_command` set in your account's `~/.config/pocket/config` (an absolute path, below), pocket runs it as `<tell_command> <session> <message>` with no input, in your home folder, with the `PATH` a queued command gets, and these variables:
+
+| Variable | What it holds |
+|---|---|
+| `POCKET_ID` | the entry's id |
+| `POCKET_EXIT` | the exit code `result --wait` would end with |
+| `POCKET_ENDING` | the ending word above |
+| `POCKET_ITEM` | the item the entry was asked for |
+| `POCKET_SESSION` | the session name |
+
+- **With no `tell_command`** (the default), pocket appends `<UTC time> <session> <message>` to `tells.log` in `state_dir`, readable only by you, and runs nothing. Whatever reads the file takes it from there.
+- **Nothing the asker supplies runs.** The flag takes a name, never a command. No tap is needed to tell a session: the message is fixed, and what delivers it is yours.
+- **What `ask` refuses:** a value that is not a session name (empty, a space, a quote, `;`, `$`, a newline or any control or hidden character, over 80 characters), and `--handoff` (pocket never learns how a handoff went). Each exits 2 and queues nothing. The door has no `ask`. The name is checked again when the entry ends; one that fails the check, or a record left by an older pocket, is not told: `result` says `gave up`, and the log says why.
+- **Limits:** a `tell_command` is stopped after 60 seconds, and its redacted output is kept in `<id>.whendone.log` in the run folder. Past 64 KB the log is cut and ends with `[output cut at 64 KB]`.
+- **With `--replaces`:** the new entry carries only its own `--when-done`. The replaced entry's session is told `superseded`.
+- **In `result`:** an entry with the flag gets one more line: `when-done: not run yet`, `running`, `ran, exit N` or `stopped after N s` (a `tell_command`), `written to tells.log` or `could not write tells.log` (no `tell_command`), `gave up` or `no result recorded`. A failing `tell_command` changes nothing else about the entry. The phone's reports don't show the line.
+- **After a reboot:** the process waiting for the end is gone. The next `pocket ask` or `pocket result` (with or without `--wait`) from a shell tells the session, for an entry queued less than 4 hours, the run limit and a day ago (about 28 hours by default). If you never run `pocket` again, it never does. Apart from the `PATH` and the variables above, a `tell_command` then gets that shell's environment.
+- **Gave up:** if the entry never reads as finished, pocket stops waiting 4 hours, the run limit and a minute after it was queued, and nothing tells the session later.
+- **A known race:** a tap that starts the run just as the entry expires can tell the session `expired` while the run goes on.
 
 **The tap log.** Each tap from the device that can change something (`run`, `skip`, `copy`, `on` and `off`) adds one line to `taps.log` in `state_dir`, so you can look back at what was approved, when and from where. `pocket log [n]` prints the last `n` lines, 20 by default, newest last; with none yet it says `no taps logged yet` and exits 0. `n` is a whole number above zero, or the exit code is 2. The device can't call `log`, and `on` and `off` typed in a shell write nothing, nor do the verbs that only read.
 
@@ -147,7 +169,7 @@ A run limits its time (`run_limit`, 120 seconds by default) and its output, and 
 - `notify` (default `none`): `none`, or `command` or `pushover` to be told about a new entry
 - `notify_host` (default empty): the ssh host that sends the notification. `command` needs one; `pushover` sends from this computer without one
 - `notify_command` (default empty): absolute path, on that host, of a program that takes six arguments: title, message, priority, url, url title and `html`
-- `scratch_prefixes` (default `/private/tmp/claude-<uid>/ /tmp/claude-<uid>/`): temp folders where a queued recursive `rm` is allowed, separated by spaces
+- `scratch_prefixes` (default `/private/tmp/claude-<uid>/ /tmp/claude-<uid>/`): temp folders where a queued recursive `rm` is allowed, separated by spaces; left empty, no folder counts as scratch, so every queued recursive `rm` is refused
 - `shortcut_name` (default `Pocket`): the name of your shortcut: letters, digits, space, `_` and `-`
 - `attach_command` (default `tmux attach -t`): command prefix the Attach shortcut copies before its session input; use your own attach wrapper if needed
 - `attach_app` (default `com.apple.Terminal`): bundle identifier for the terminal app that Attach opens; the default is the Mac's own Terminal, which suits Attach opened on a Mac; set this to your iPhone or iPad terminal's bundle identifier before building for that device
@@ -155,6 +177,7 @@ A run limits its time (`run_limit`, 120 seconds by default) and its output, and 
 - `push_backend` (default `pushover`): `pushover`, or `none` to make `pocket push` send nothing
 - `push_user_key_command` (default empty): a command that prints your Pushover user key: an absolute path, then its arguments
 - `push_app_token_command` (default empty): the same, for your Pushover application token
+- `tell_command` (default empty): absolute path of a program that takes a session name and a message, to deliver what `--when-done` tells. With none, pocket appends the message to `tells.log` in `state_dir`. Only that file sets it: the environment (`POCKET_TELL_COMMAND`), a file `POCKET_CONFIG` names and the folder `HOME` names do not, so whoever runs `pocket ask` can't pick the program.
 
 Each key can also be set by an environment variable: `POCKET_` and the key in capitals, such as `POCKET_STATE_DIR`. The environment beats the file. `POCKET_CONFIG` names another file.
 
@@ -169,7 +192,7 @@ pocket refuses some commands even if you would approve them, both when they are 
 - a forced `git push`, or a push that deletes `main` or `master` (a `--prune` push counts when it names no branch or has `--all`);
 - a git alias, a remote's push refspec or its mirror mode set by `git -c`, `--config-env`, `git config` or `GIT_CONFIG_*`, whatever the value (reading such a key and any `GIT_CONFIG_PARAMETERS` are refused too), since any of them can turn a command into a forced push; `git send-pack` counts as a push;
 - a push with a `{a,b}` word over 300 characters, which is too long to check;
-- a recursive `rm` outside the scratch folders (a path with `*`, `?` or `[` counts as outside);
+- a recursive `rm` outside the scratch folders (a path with `*`, `?` or `[` counts as outside, and so does one that leads outside through a link, or one pocket cannot resolve);
 - `sudo`;
 - a command that stops for a typed password: `security unlock-keychain` (even with `-p`, which would store the password), `passwd`, `su`, and `ssh-add` loading keys with no key file. `ssh-add -d`, `-l`, `-L` and `-D` are queued, and so is a named key file, even one with a passphrase; lock and unlock flags (`-x` and `-X`, including clusters such as `-dx`) are refused, with or without a key file;
 - anything naming `~/.claude` (Claude Code's own settings folder), including `.claude`, `../.claude`, `~+/.claude` or `~<user>/.claude`: a run starts in your home folder, so a project's `.claude` named that way is refused too, though `docs/.claude` is queued;
@@ -181,6 +204,6 @@ A command continued over several lines is read both joined and line by line, and
 
 Add your own in `~/.config/pocket/deny`, one entry a line. An entry with no wildcard must match a command exactly. A trailing `*` matches any command whose text starts with what comes before it, and `:*` is the same written as Claude Code writes it: `curl:*` and `curl*` both refuse `curl` and `curlie`, while `curl *` refuses `curl` with arguments only. Command names are compared in lower case, yours included, since a Mac's disk finds `/bin/rm` for `RM`.
 
-The list is a backstop. A script, a Makefile target or `bash -c "..."` gets past any text filter, so **read the whole command before you tap Go**. pocket also refuses text that looks like it holds a secret (in the command, `--why`, `--does` or `--label`; a bare 40-character commit hash counts, so shorten it), control characters, invisible or direction-changing characters, long runs of blank lines, and a gap wider than 40 columns in a line (a tab counts as 8), in the command, `--why` or `--does`. The secrets it looks for include Slack, 1Password, GitHub, GitLab and AWS tokens, and private key blocks.
+The list is a backstop. It reads only the queued text, not settings from files or a command's input. A script, a Makefile target or `bash -c "..."` gets past any text filter, so **read the whole command before you tap Go**. pocket also refuses text that looks like it holds a secret (in the command, `--why`, `--does` or `--label`; a bare 40-character commit hash counts, so shorten it), control characters, invisible or direction-changing characters, long runs of blank lines, and a gap wider than 40 columns in a line (a tab counts as 8), in the command, `--why` or `--does`. The secrets it looks for include Slack, 1Password, GitHub, GitLab and AWS tokens, and private key blocks.
 
 It also does not work out what the shell fills in as the command runs. pocket does not see a branch or `git` held in a variable or `$(...)`, though it refuses a `--prune` push whose branches are all variables. Nor does it see inside a `{a,b}` word over 300 characters outside a push, or one with a quoted space in it.

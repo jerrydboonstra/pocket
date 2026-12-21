@@ -124,7 +124,7 @@ If the phone cannot reach the computer, follow [If the phone can't connect](phon
 - **A closed list:** over ssh pocket takes only `on`, `off`, `state`, `show`, `card`, `full`, `hash`, `text`, `run`, `skip` and `copy`. The device cannot queue a command.
 - **Your tap:** a queued command waits until the device sends `run` with a fingerprint of the command it was shown. It runs at most once, and only if it is still the text that was queued: `ask` records the text's fingerprint, and a text changed since then is refused.
 - **Checked entry:** Phone-only verbs require exactly `--door` and a root-owned `sshd` or `sshd-session` within eight ancestors. A call with `SSH_ORIGINAL_COMMAND` but no marker refuses with a line naming `pocket key add` on this computer.
-- **Clean startup:** Installed pocket and phone start with `bash -p`, ignoring `BASH_ENV` and exported functions; door mode also ignores `POCKET_LIB`.
+- **Clean startup:** Installed pocket and phone start with `bash -p`, ignoring `BASH_ENV` and exported functions; pocket never loads a library `POCKET_LIB` names.
 - **A short life:** an entry nobody has tapped expires after 4 hours.
 - **A never-queue list:** some commands are refused even if you would approve them ([details](reference.md#the-never-queue-list)).
 - **Handoffs:** pocket never runs a command queued with `pocket ask --handoff`; the device's Copy button sends `copy`, and you paste the command in a terminal.

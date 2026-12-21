@@ -3,7 +3,7 @@
 # Run with: bash tests/unit-config.sh
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
-lib=$here/../lib/config.sh
+real_lib=$here/../lib/config.sh
 T=$(mktemp -d); trap 'chmod -R u+rwx "$T" 2>/dev/null; rm -rf "$T"' EXIT
 fail=0
 check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got '$2', want '$3'"; fail=1; fi; }
@@ -11,7 +11,9 @@ H=$T/home; mkdir -p "$H/.config/pocket"
 CFG=$H/.config/pocket/config
 DENY=$H/.config/pocket/deny
 uid=$(id -u)
-[ -r "$lib" ] || { echo "FAIL lib/config.sh is not there"; exit 1; }
+# the tests load a temporary copy whose account home is the scratch home; the real lookup is tried on its own below
+lib=$T/config.sh; cp "$real_lib" "$lib" 2>/dev/null; printf '_pocket_account_home() { printf %%s "%s"; }\n' "$H" >> "$lib"
+[ -r "$real_lib" ] || { echo "FAIL lib/config.sh is not there"; exit 1; }
 
 # load [NAME=value ...] -- <key>: loads in a clean environment and prints cfg_<key>; stderr goes to $T/err
 load() {
@@ -44,6 +46,7 @@ check "default attach_app" "$(load -- attach_app)" com.apple.Terminal
 check "default push_backend" "$(load -- push_backend)" pushover
 check "default push_user_key_command" "$(load -- push_user_key_command)" ""
 check "default push_app_token_command" "$(load -- push_app_token_command)" ""
+check "default tell_command" "$(load -- tell_command)" ""
 check "no deny file adds nothing" "$(load -- deny)" ""
 check "a missing file under POCKET_CONFIG is all defaults" "$(load POCKET_CONFIG="$T/none" -- run_limit)" 120
 
@@ -164,6 +167,26 @@ refused "notify=command with no host" "notify=command needs notify_host" POCKET_
 refused "notify=command with no command" "notify=command needs notify_command" POCKET_NOTIFY=command POCKET_NOTIFY_HOST=h
 check "notify=command with both loads" "$(rc POCKET_NOTIFY=command POCKET_NOTIFY_HOST=h POCKET_NOTIFY_COMMAND=/n -- notify)" 0
 for v in n.sh '~/n.sh' '$HOME/n.sh' './n'; do refused "notify_command='$v'" "notify_command must be an absolute path" "POCKET_NOTIFY_COMMAND=$v"; done
+# shellcheck disable=SC2016,SC2088 # the values are literal text for the check
+for v in t.sh '~/t.sh' '$HOME/t.sh' './t'; do conf 'tell_command=%s\n' "$v"; refused "tell_command='$v'" "tell_command must be an absolute path"; done
+check "tell_command from the file" "$(conf 'tell_command=/opt/t.sh\n'; load -- tell_command)" /opt/t.sh
+check "POCKET_TELL_COMMAND does not set it" "$(noconf; load POCKET_TELL_COMMAND=/e/t -- tell_command)" ""
+check "and does not beat the file" "$(conf 'tell_command=/opt/t.sh\n'; load POCKET_TELL_COMMAND=/e/t -- tell_command)" /opt/t.sh
+printf 'tell_command=/other/t.sh\n' > "$T/other"; chmod 600 "$T/other"
+check "a file POCKET_CONFIG names does not set it" "$(noconf; load POCKET_CONFIG="$T/other" -- tell_command)" ""
+check "nor override the user's own file" "$(conf 'tell_command=/opt/t.sh\n'; load POCKET_CONFIG="$T/other" -- tell_command)" /opt/t.sh
+# the real lookup: the account's home from the user database, not HOME
+# shellcheck disable=SC2016 # the script text is for the inner bash
+check "the real lookup finds the account's own home" "$(env -i PATH="$PATH" bash -c '. "$1"; _pocket_account_home' _ "$real_lib")" "$(eval "printf '%s' ~$(id -un)")"
+# shellcheck disable=SC2016 # the script text is for the inner bash
+check "HOME does not change it" "$(env -i HOME=/nonexistent PATH="$PATH" bash -c '. "$1"; _pocket_account_home' _ "$real_lib")" "$(eval "printf '%s' ~$(id -un)")"
+# shellcheck disable=SC2016 # the script text is for the inner bash
+check "a tell_command in the folder HOME names is not read" "$(conf 'run_limit=77\ntell_command=/opt/home-only.sh\n'; env -i HOME="$H" PATH="$PATH" bash -c 'set -u; . "$1"; pocket_config_load || exit 9; printf "%s %s" "$cfg_run_limit" "$cfg_tell_command"' _ "$real_lib" 2>/dev/null | sed 's/ $//')" "77"
+# a program named id on PATH picks no other account
+mkdir -p "$T/fakebin"; printf '#!/bin/sh\necho -\n' > "$T/fakebin/id"; chmod +x "$T/fakebin/id"
+# shellcheck disable=SC2016 # a script's own text
+check "a fake id on PATH changes nothing" "$(env -i HOME="$H" PATH="$T/fakebin:$PATH" bash -c '. "$1"; _pocket_account_home' _ "$real_lib")" "$(eval "printf '%s' ~$(/usr/bin/id -un)")"
+noconf
 for v in -oProxyCommand=x 'a b'; do refused "notify_host='$v'" "notify_host must be a host name" "POCKET_NOTIFY_HOST=$v"; done
 for v in / /tmp/ /private/tmp/ /tmp/a /var/tmp/a/ tmp/a/ /tmp/../ /tmp/a/../ /tmp/./ /tmp// /private/tmp/../etc/ '/tmp/a/ /'; do
   refused "scratch_prefixes='$v'" "scratch_prefixes" "POCKET_SCRATCH_PREFIXES=$v"
