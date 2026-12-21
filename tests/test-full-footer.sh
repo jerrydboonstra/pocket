@@ -3,6 +3,7 @@
 # names, a pipe into a shell, and the start of the hash `pocket show` prints). Run with:
 #   bash tests/test-full-footer.sh
 # The temp dir is short on purpose, as in test-run.sh: the secret filter refuses a long run of path characters.
+# shellcheck disable=SC2016 # the single quotes keep the dollar signs for the file or command written: they are the text under test
 set -u
 export POCKET_NOTIFY=none
 here=$(cd "$(dirname "$0")" && pwd)

@@ -7,6 +7,10 @@ door_setup() {
   if [ ! -e "${pocket%/*}/../.git" ]; then
     mkdir -p "$T/checkout/bin" "$T/checkout/.git"
     cp "$pocket" "$T/checkout/bin/pocket"
+    cp -R "$here/../lib" "$T/checkout/lib"   # pocket loads the lib beside it
+    # pocket reads only assets/shortcut-icon.png, beside the lib; the other assets stay out, since tests that snapshot $T read every file in it
+    mkdir -p "$T/checkout/assets"
+    cp "$here/../assets/shortcut-icon.png" "$T/checkout/assets/shortcut-icon.png"
     pocket=$T/checkout/bin/pocket
   fi
   export HOME=$1

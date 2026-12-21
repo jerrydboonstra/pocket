@@ -105,7 +105,7 @@ start=$SECONDS
 check "an entry nobody taps is noticed as expired during the wait" "$(wait_for "$id" --wait 30)" 125
 check "soon after it expires" "$(( SECONDS - start <= 10 ))" 1
 check "its status file says expired" "$(cat "$T/state/run/$id.status")" expired
-check "nothing ran" "$(ls "$T/ran" | wc -l | tr -d ' ')" 0
+check "nothing ran" "$(find "$T/ran" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" 0
 
 # ---- a run that was cut short, and one that is only slow ----
 cut_note='pocket was stopped before this run ended; whether the command finished is not known: check by hand'
@@ -122,7 +122,7 @@ check "cut short: nothing ran again" "$([ -e "$T/ran/cut" ] && echo ran || echo 
 
 id=$(ask $'touch '"$T"$'/ran/late\n'); echo running > "$T/state/run/$id.status"
 printf '%s 1 1\n' "$(( $(date +%s) - 300 ))" > "$T/state/run/$id.started"
-( sleep 1; printf 'late output\n' > "$T/state/run/$id.out"; echo 0 > "$T/state/run/$id.rc"; echo done > "$T/state/run/$id.status" ) &
+( sleep 1; printf 'late output\n' > "$T/state/run/$id.out"; echo 0 > "$T/state/run/$id.rc"; echo 'done' > "$T/state/run/$id.status" ) &
 check "a run past its end that writes its result in the extra seconds ends with its own code" "$(wait_for "$id" --wait)" 0
 check "and its result" "$(status_line)" "status done"
 wait
@@ -142,12 +142,12 @@ racy() {  # id delay reading...: the first reading comes after delay seconds
   local fifo=$T/state/run/$1.status delay=$2
   printf '%s 1 1\n' "$(( $(date +%s) - 300 ))" > "$T/state/run/$1.started"; echo 0 > "$T/state/run/$1.rc"
   rm -f "$fifo"; mkfifo "$fifo"
-  shift 2; [ $# -ge 2 ] || set -- "$1" done
+  shift 2; [ $# -ge 2 ] || set -- "$1" 'done'
   ( sleep "$delay"
     while [ $# -gt 1 ]; do printf '%s\n' "$1" > "$fifo"; shift; sleep 1; done
     while :; do printf '%s\n' "$1" > "$fifo"; sleep 1; done ) & feeder=$!
 }
-unracy() { kill "$feeder" 2>/dev/null; wait "$feeder" 2>/dev/null; rm -f "$T/state/run/$1.status"; echo done > "$T/state/run/$1.status"; }
+unracy() { kill "$feeder" 2>/dev/null; wait "$feeder" 2>/dev/null; rm -f "$T/state/run/$1.status"; echo 'done' > "$T/state/run/$1.status"; }
 id=$(ask $'touch '"$T"$'/ran/race\n'); racy "$id" 0 running
 code=$(wait_for "$id" --wait 20); unracy "$id"
 check "a run that ends just after the wait sees it past its end: it prints done and exits 0" "$(status_line) $code" "status done 0"
@@ -157,7 +157,7 @@ check "a wait that gives up as the entry finishes prints what it gave up on" "$(
 id=$(ask $'touch '"$T"$'/ran/race3\n'); racy "$id" 5 '' pending
 code=$(wait_for "$id" --wait 1); unracy "$id"
 check "a wait that gives up as the status is being rewritten looks once more before it prints" "$(status_line) $code" "status pending 124"
-id=$(ask $'touch '"$T"$'/ran/race4\n'); racy "$id" 0 running running done
+id=$(ask $'touch '"$T"$'/ran/race4\n'); racy "$id" 0 running running 'done'
 code=$(wait_for "$id" --wait); unracy "$id"
 check "a run still running after the extra seconds, done just after: it prints running and exits 125" "$(status_line) $code" "status running 125"
 # the time a status is seen empty counts only while every look sees it empty: two rewrites far apart are not one damage
@@ -226,5 +226,5 @@ check "a number with no --wait is refused" "$(wait_for "$id" 5)" 2
 check "more words after the number are refused" "$(wait_for "$id" --wait 5 6)" 2
 check "--wait before the id is refused (an id can be all digits)" "$(wait_for --wait 5 "$id")" 2
 
-check "the wait never ran anything" "$(ls "$T/ran" | wc -l | tr -d ' ')" 0
+check "the wait never ran anything" "$(find "$T/ran" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" 0
 exit $fail

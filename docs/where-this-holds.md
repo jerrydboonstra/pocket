@@ -13,8 +13,8 @@ Pocket lets you approve, from your phone, the commands an agent queues with `poc
 **Pocket is for human-in-the-loop agent work on your own machines, not a defence against an attacker.** It assumes the computer is not hostile.
 
 - **Checked entry:** Phone-only verbs require exactly `--door` and a root-owned `sshd` or `sshd-session` within eight ancestors. Setting `SSH_ORIGINAL_COMMAND` or `SSH_CONNECTION` alone cannot open the door.
-- **Clean startup:** Installed pocket and phone start with `bash -p`, ignoring `BASH_ENV` and exported functions; door mode also ignores `POCKET_LIB`.
-- **What gets past it:** The ancestry check also admits another ssh login as the same user and agents started over ssh, such as a headless `claude -p`. A caller with your shell can run commands without Pocket; local calls still trust `POCKET_LIB`, `HOME` and their settings.
+- **Clean startup:** Installed pocket and phone start with `bash -p`, ignoring `BASH_ENV` and exported functions. Pocket loads its own library, never one `POCKET_LIB` or `HOME` names.
+- **What gets past it:** The ancestry check also admits another ssh login as the same user and agents started over ssh, such as a headless `claude -p`. A caller with your shell can run commands without Pocket; local calls still trust their settings.
 - **What keeps an agent to your tap:** how it is run, as the sections below and the table say for each case, and the README's "Who it doesn't" says in general.
 
 ## Default mode (Manual)
@@ -26,7 +26,7 @@ Pocket lets you approve, from your phone, the commands an agent queues with `poc
 
 - **What it is:** in `auto` mode a classifier lets routine work run and blocks what it judges risky; ask rules still stop for you, and repeated blocks pause auto mode.
 - **Do you need Pocket:** this is the case it is built for, when the agent queues the command it needs you for with `pocket ask` (the optional Claude Code plugin teaches it when): your tap on your phone runs it. Claude Code's own prompts still wait at the computer.
-- **Keep it tight:** allow the agent only the exact `pocket ask` and `pocket result` forms: in Claude Code's settings, `"permissions": {"allow": ["Bash(pocket ask *)", "Bash(pocket result *)"]}` ([Claude Code permissions](https://code.claude.com/docs/en/permissions)). Such an allow rule doesn't match a call that starts by assigning most variables. A call no rule settles goes to the classifier, which "does not guarantee safety". Local calls still trust their settings and library path. One example is `POCKET_LIB=/tmp/mine pocket ask ...`, which loads code of the caller's choosing; door mode ignores that override.
+- **Keep it tight:** allow the agent only the exact `pocket ask` and `pocket result` forms: in Claude Code's settings, `"permissions": {"allow": ["Bash(pocket ask *)", "Bash(pocket result *)"]}` ([Claude Code permissions](https://code.claude.com/docs/en/permissions)). Such an allow rule doesn't match a call that starts by assigning most variables. A call no rule settles goes to the classifier, which "does not guarantee safety". Local calls still trust their settings. Pocket loads its library from beside itself, else from your account's own install, so `POCKET_LIB=/tmp/mine pocket ask ...` changes nothing, and only your own config file sets `tell_command`.
 
 ## Bypass permissions
 

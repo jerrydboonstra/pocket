@@ -44,6 +44,25 @@ A gap wider than 40 columns in a line (a tab counts as 8) is refused too, in the
 
 It prints an 8-character id. The command may be 2000 bytes at most.
 
+## Being told when it ends
+
+Add `--when-done <session>` to `pocket ask` and, when the entry has finished, pocket tells that session once, so no one has to poll `pocket result`. Give your own name (your `<who>`):
+
+```bash
+pocket ask --item release-tackroom --who mac:build-bot --why "release tackroom 0.1.0" \
+  --when-done mac:build-bot <<'CMD'
+<the command>
+CMD
+```
+
+- **The value is a session name only:** letters, digits and `. _ : @ -`, at most 80, starting with a letter or digit. It is never a command.
+- **The message is pocket's:** `pocket <id> (<item>): <ending>, exit <code>`. `<ending>` is `done`, `failed`, `skipped`, `withdrawn`, `superseded`, `refused`, `expired` or `cut-short`; `unknown` for a status pocket doesn't know. These are endings, not the `status` words of `pocket result`.
+- **How it reaches the session is the user's setting** (`tell_command` in the pocket config). With none, pocket appends the message to `tells.log` in its state folder, and only whatever reads that file delivers it. You can't change either.
+- **Result:** `pocket result <id>` then has a `when-done:` line that says what happened to it. A failing delivery changes nothing else about the entry.
+- **After a restart:** if the computer restarted before the entry finished, pocket tells the session at your next `pocket ask` or `pocket result` after the entry finishes, if the entry was queued less than about 28 hours before.
+
+Exit 2 means nothing was queued: the `--when-done` value is not a session name, or you gave it with `--handoff`.
+
 ## Safe to run twice
 
 The user may also run the command by hand, so a second run must change nothing and fail on nothing.

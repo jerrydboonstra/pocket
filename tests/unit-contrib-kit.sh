@@ -32,7 +32,12 @@ has CONTRIBUTING.md '- **Want to do it differently?** Say so on the issue first.
 has CONTRIBUTING.md $'- pocket runs on macOS\'s own bash 3.2 as well as bash 5.' "CONTRIBUTING names both Bash versions"
 has CONTRIBUTING.md '- Add a test for each change in behavior, and see it fail before your change. Paste the failing line in the pull request.' "CONTRIBUTING asks for a test that fails before the change"
 # shellcheck disable=SC2016 # the backticks are the text searched for
-has CONTRIBUTING.md '- **When `main` moves:** before a review, rebase and push with `--force-with-lease`. After a review, merge `main` into your branch instead, so the reviewed commits stay as they are.' "CONTRIBUTING says how to update a branch before and after review"
+has CONTRIBUTING.md '- **Two pull requests that change the same files:** build the later one on top of the earlier one'"'"'s branch, and say so in its description. Once the earlier one merges, rebase the later one on `main` and tap **Re-request review**.' "CONTRIBUTING says how to stack overlapping pull requests"
+# shellcheck disable=SC2016 # the backticks are the text searched for
+has CONTRIBUTING.md '- **Before a release:** reviewed pull requests that are ready merge before we start the next release. The release'"'"'s own changes are rebased on them, and we resolve any conflict on our side.' "CONTRIBUTING says ready pull requests merge before a release"
+has CONTRIBUTING.md '- **Work in progress:** open it as a draft pull request, and mark it ready for review once the tests pass.' "CONTRIBUTING says when to use a draft pull request"
+# shellcheck disable=SC2016 # the backticks are the text searched for
+has CONTRIBUTING.md '- **When `main` moves:** rebase on `main` and push with `--force-with-lease`, before or after a review. A push clears an earlier approval, and the new head gets a fresh review.' "CONTRIBUTING says how to update a branch before and after review"
 has SECURITY.md 'private vulnerability reporting' "SECURITY names private vulnerability reporting"
 has SECURITY.md "$repo" "SECURITY names the public repo"
 has .github/ISSUE_TEMPLATE/config.yml 'blank_issues_enabled: false' "blank issues are off"

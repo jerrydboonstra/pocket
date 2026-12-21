@@ -13,8 +13,9 @@ pocket=${POCKET_UNDER_TEST:-$here/../bin/pocket}
 T=$(mktemp -d /tmp/pocket.XXXXXX); trap 'rm -rf "$T"' EXIT
 export POCKET_STATE_DIR=$T/state
 export POCKET_LIB=$here/../lib POCKET_CONFIG=$T/no-config POCKET_DENY=$T/no-deny   # the repo's lib; no config or deny file of your own
-export POCKET_SCRATCH_PREFIXES="/private/tmp/claude-501/ /tmp/claude-501/"   # the folders the scratch cases name, on any uid
-mkdir -p "$T/ran" "$T/stub" "$T/state/run"
+# the scratch folder of these cases sits in the sandbox: a prefix that does not exist matches nothing, and a path is judged by where it leads
+export POCKET_SCRATCH_PREFIXES="$T/scratch/"
+mkdir -p "$T/ran" "$T/stub" "$T/state/run" "$T/scratch"
 for c in git make curl ssh-add; do
   printf '#!/bin/sh\necho "stub %s $*"\n' "$c" > "$T/stub/$c"; chmod 755 "$T/stub/$c"
 done
@@ -28,7 +29,7 @@ tap() { SSH_ORIGINAL_COMMAND=$1 SSH_CONNECTION="1.2.3.4 5 6.7.8.9 22" "$pocket" 
 entries() { ls "$T/state/run" | grep -c '\.cmd$'; }
 ranfiles() { ls "$T/ran" | wc -l | tr -d ' '; }
 hashof() { "$pocket" show "$1" | head -1 | cut -d' ' -f2; }
-S=/private/tmp/claude-501/denylist-test-missing    # a scratchpad path that does not exist
+S=$T/scratch/denylist-test-missing    # a scratchpad path that does not exist
 
 # refused at ask: exit 2, the one line "refused: <reason>", and no entry written
 refused() {  # reason, text
@@ -253,8 +254,8 @@ queued "rm --rx $T/ran/none"
 refused "recursive rm outside scratch" "rm -fr $S $T/ran"
 refused "recursive rm outside scratch" "rm $T/ran -r"
 refused "recursive rm outside scratch" "rm -rf $S/../../etc"
-refused "recursive rm outside scratch" "rm -rf /tmp/claude-501/\$X"
-refused "recursive rm outside scratch" "rm -rf /tmp/claude-501/"
+refused "recursive rm outside scratch" "rm -rf $T/scratch/\$X"
+refused "recursive rm outside scratch" "rm -rf $T/scratch/"
 refused "recursive rm outside scratch" "find $T -name x | xargs rm -rf"
 refused "recursive rm outside scratch" "find $T -exec rm -rf {} +"
 refused "recursive rm outside scratch" "if true; then rm -rf $T/ran; fi"
@@ -267,7 +268,68 @@ refused "recursive rm outside scratch" "rm -rf $S/.*"
 refused "recursive rm outside scratch" "rm -rf $S/[.][.]/x"
 refused "recursive rm outside scratch" "rm -rf $S/sub/*"
 allowed "rm -rf $S/sub" ""
-allowed "rm -rf /tmp/claude-501/denylist-test-missing" ""
+allowed "rm -rf $T/scratch/denylist-test-missing" ""
+
+# a path is judged by where it leads: a link in scratch that leads outside makes the path outside, at ask and at the tap
+mkdir -p "$T/scratch/real-dir" "$T/outside/x"
+ln -s "$T/outside" "$T/scratch/out-link"
+ln -s "$T/scratch/real-dir" "$T/scratch/in-link"
+ln -s "$T/outside/x" "$T/scratch/out-link-final"
+ln -s "$T/no-such-folder" "$T/scratch/dangling-link"
+refused "recursive rm outside scratch" "rm -rf $T/scratch/out-link/x"
+refused "recursive rm outside scratch" "rm -rf $T/scratch/out-link/"
+refused "recursive rm outside scratch" "rm -rf $T/scratch/out-link/x/missing"
+refused "recursive rm outside scratch" "rm -rf $T/scratch/out-link-final"
+refused "recursive rm outside scratch" "rm -rf $T/scratch/dangling-link/x"
+refused "recursive rm outside scratch" "rm -rf $T/scratch/real-dir $T/scratch/out-link/x"
+queued "rm -rf $T/scratch/real-dir"
+queued "rm -rf $T/scratch/real-dir/missing"
+queued "rm -rf $T/scratch/in-link/x"
+queued "rm -rf $T/scratch/in-link/"
+# the final part of a path may itself be a link: one that leads outside is refused, even though rm would remove only the link
+refused "recursive rm outside scratch" "rm -rf $T/scratch/dangling-link"
+queued "rm -rf $T/scratch/in-link"
+# a scratch folder that is itself reached through a link (as a Mac's /tmp is), and a second prefix that does not exist
+mkdir -p "$T/real-prefix/sub"
+ln -s "$T/real-prefix" "$T/link-prefix"
+saved_prefixes=$POCKET_SCRATCH_PREFIXES
+export POCKET_SCRATCH_PREFIXES="$T/missing-prefix/ $T/link-prefix/"
+queued "rm -rf $T/link-prefix/sub"
+queued "rm -rf $T/link-prefix/sub/missing"
+refused "recursive rm outside scratch" "rm -rf $T/missing-prefix/sub"
+export POCKET_SCRATCH_PREFIXES=$saved_prefixes
+# the same, when the link is made after the ask: the tap is what refuses it
+late_ask=$(printf 'rm -rf %s/scratch/late-link/x\n' "$T" | "$pocket" ask --item deny-item --who test:asker --why testing 2>/dev/null)
+check "a path through a link that does not exist yet is queued" "$(grep -c -E '^[0-9a-f]{8}$' <<<"$late_ask")" 1
+ln -s "$T/outside" "$T/scratch/late-link"
+late_hash=$(hashof "$late_ask")
+out=$(tap "run $late_ask $late_hash" 2>&1); check "the tap refuses a link made after the ask: exit" "$?" 2
+check "the tap refuses a link made after the ask: reason" "$(grep -c '^refused: recursive rm outside scratch$' <<<"$out")" 1
+check "the tap refuses a link made after the ask: status" "$(cat "$T/state/run/$late_ask.status")" refused
+check "nothing outside scratch was removed at the tap" "$(ls "$T/outside")" x
+# a host with no realpath cannot tell where a path leads: every scratch path counts as outside
+mkdir -p "$T/norealpath"
+for d in $(printf '%s' "$PATH" | tr ':' ' '); do
+  for f in "$d"/*; do
+    [ -x "$f" ] && [ ! -d "$f" ] && [ "${f##*/}" != realpath ] && ln -s "$f" "$T/norealpath/${f##*/}" 2>/dev/null
+  done
+done
+check "the stand-in PATH has no realpath" "$(PATH=$T/norealpath command -v realpath || echo none)" none
+saved_path=$PATH
+# shellcheck disable=SC2123 # the stand-in search path is the point of the case
+PATH=$T/norealpath
+refused "recursive rm outside scratch" "rm -rf $T/scratch/real-dir"
+refused "recursive rm outside scratch" "rm -rf $S/sub"
+queued "rm -f $T/ran/a"   # the stand-in search path still works for what needs no realpath
+PATH=$saved_path
+# the default scratch folder, where a Mac's /tmp is itself a link: it works when this host has that folder
+default_scratch=/tmp/claude-$(id -u)
+if [ -d "$default_scratch" ]; then
+  out=$(printf 'rm -rf %s/denylist-test-missing\n' "$default_scratch" | env -u POCKET_SCRATCH_PREFIXES "$pocket" ask --item deny-item --who test:asker --why testing 2>&1)
+  check "the default scratch folder still queues" "$(grep -c -E '^[0-9a-f]{8}$' <<<"$out")" 1
+else
+  echo "skip the default scratch folder: $default_scratch does not exist on this host"
+fi
 allowed "rm -f $T/ran/a" ""
 # 4: sudo
 refused "sudo" "sudo ls"
@@ -541,6 +603,16 @@ else
   check "the script's deny list has entries" "$([ -n "$have" ] && echo yes || echo no)" yes
   check "the script's deny list is the settings file's Bash entries" "$have" "$want"
 fi
+
+# an empty scratch_prefixes in the file (tests/unit-config.sh: "allows none"), with the environment variable unset, means nothing is scratch:
+# the loop over the empty list never assigned its variable, so the check aborted and the deny read the abort as no match
+saved_prefixes=$POCKET_SCRATCH_PREFIXES saved_config=$POCKET_CONFIG
+printf 'scratch_prefixes=\n' > "$T/empty-scratch.conf"
+unset POCKET_SCRATCH_PREFIXES; export POCKET_CONFIG=$T/empty-scratch.conf
+refused "recursive rm outside scratch" "rm -rf /tmp/denylist-empty-scratch"
+refused "recursive rm outside scratch" "rm -rf $S"
+recheck "recursive rm outside scratch" "rm -rf /tmp/denylist-empty-scratch"
+export POCKET_SCRATCH_PREFIXES=$saved_prefixes POCKET_CONFIG=$saved_config
 
 check "refused cases were asked again in upper case" "$([ "$second_asks" -gt 0 ] && echo yes || echo no)" yes
 [ "$fail" = 0 ] && echo "all denylist tests passed" || { echo "denylist tests FAILED"; exit 1; }

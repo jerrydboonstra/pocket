@@ -36,6 +36,8 @@ H=$T/home; mkdir -p "$H/.config/pocket"
 # shellcheck source=tests/helpers/door.bash
 . "$here/helpers/door.bash"
 door_setup "$H"
+# In an exported tree the scratch checkout holds the icon and no other asset (big files there slow every test that snapshots $T)
+if [ -d "$T/checkout" ]; then check "scratch checkout assets: the icon only" "$(ls -A "$T/checkout/assets")" "shortcut-icon.png"; fi
 HOSTS=$H/.config/pocket/hosts
 S="$T/state dir"
 OUT=$S/shortcut
@@ -333,8 +335,8 @@ check "a failed sign: the plist is kept and no .shortcut is left" "$(ls -A "$OUT
 check "a failed sign: the plist is whole" "$(readplist "$PLIST" Mac mac.example.test alice box box.example.test bob)" ok
 
 # 2b: an install without the icon (a lib with no assets beside it): no old .shortcut survives, and it says what to do
-rm -rf "$S"; mkdir -p "$OUT" "$T/noicon"; echo old > "$SIGNED"; cp -R "$lib" "$T/noicon/lib"
-env -i HOME="$H" PATH="$T/ok:$T/tools" POCKET_LIB="$T/noicon/lib" POCKET_CONFIG="$T/config" "$pocket" shortcut make >"$T/out" 2>&1
+rm -rf "$S"; mkdir -p "$OUT" "$T/noicon"; echo old > "$SIGNED"; cp -R "$lib" "$T/noicon/lib"; mkdir -p "$T/noicon/bin"; cp "$pocket" "$T/noicon/bin/pocket"   # pocket loads the lib beside it
+env -i HOME="$H" PATH="$T/ok:$T/tools" POCKET_CONFIG="$T/config" "$T/noicon/bin/pocket" shortcut make >"$T/out" 2>&1
 check "no installed icon: exit 1" "$?" 1
 check "no installed icon: the old .shortcut is gone" "$([ -e "$SIGNED" ] && echo there)" ""
 check "no installed icon: says to run install.sh" "$(has 'run ./install.sh again')" 1
