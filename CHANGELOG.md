@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.0.4 (2026-12-22)
+
+**Your shortcuts:** nothing to do.
+
+### Approving from the phone
+
+- The tap log keeps its line when the phone hangs up before the answer arrives.
+- If pocket can't save a Skip or Copy, the tap log says `failed` and the entry is still waiting, so you can tap again.
+- Full command's `pipes into sh` line now sees a shell that follows a quoted value holding `|` or `||`, as in `env A='x||y' sh`, reads a quoted redirect target whole, and no longer counts a shell that follows `>file||`.
+
+### Queueing from a session
+
+- A `--when-done` tell program now runs in your account's home, with `HOME` and `PATH` taken from it, whatever `HOME` the session that asked had.
+- `pocket result <id> --wait` now also sends a `--when-done` message that was missed, once the entry finishes.
+- An optional example, `examples/tell-meow`, delivers `--when-done` messages to Cat Herder sessions. Pocket doesn't install or run it by default.
+
 ## 1.0.3 (2026-12-19)
 
 **Your shortcuts:** nothing to do.

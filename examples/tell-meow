@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Optional Pocket tell_command for Cat Herder sessions. Compatible with Bash 3.2.
+set -u
+
+if [ "$#" -ne 2 ]; then
+  echo 'usage: tell-meow <session> <message>' >&2
+  exit 2
+fi
+session=$1
+message=$2
+queues=${HOME:-}/.config/pocket/tell-queues
+
+if [ -n "${HOME:-}" ] && [ -f "$queues" ] && [ -r "$queues" ]; then
+  while IFS= read -r folder || [ -n "$folder" ]; do
+    case $folder in
+      /*) ;;
+      *) continue ;; # blank lines, comments and non-absolute paths
+    esac
+    if printf '%s' "$message" | meow -C "$folder" tell "$session" status - local:pocket; then
+      exit 0
+    fi
+  done < "$queues"
+fi
+
+echo 'tell-meow: session was rung nowhere' >&2
+exit 1

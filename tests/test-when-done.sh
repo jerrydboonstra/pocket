@@ -14,7 +14,8 @@ export POCKET_STATE_DIR=$T/state POCKET_KILL_GRACE=1
 # its own script, and the real lookup of the account's home ignores HOME
 mkdir -p "$T/checkout/bin" "$T/checkout/.git"
 cp "$pocket" "$T/checkout/bin/pocket"; cp -R "$here/../lib" "$T/checkout/lib"; cp "$here/../VERSION" "$T/checkout/VERSION"
-printf '_pocket_account_home() { printf %%s "%s"; }\n' "$T/home" >> "$T/checkout/lib/config.sh"
+# shellcheck disable=SC2016 # the temporary config function reads its own environment when called
+printf '_pocket_account_home() {\n  if [ -n "${TEST_ACCOUNT_HOME_FAIL:-}" ] && [ -e "$TEST_ACCOUNT_HOME_FAIL" ]; then\n    : > "$TEST_ACCOUNT_HOME_FAIL.seen"; return 1\n  fi\n  printf %%s "%s"\n}\n' "$T/home" >> "$T/checkout/lib/config.sh"
 pocket=$T/checkout/bin/pocket
 export POCKET_CONFIG=$T/no-config POCKET_DENY=$T/no-deny
 # shellcheck source=tests/helpers/door.bash
@@ -404,6 +405,122 @@ check "and a library it names never ran" "$([ -e "$T/mark-ran" ] && echo ran || 
 id=$(HOME=$T/fakehome ask $'exit 0\n' --when-done "$S"); tap "skip $id" > /dev/null
 check "HOME: the program in the config tells" "$(told "$id" 10 | cut -d'|' -f1)" "$S"
 check "and the library under that HOME never ran" "$([ -e "$T/mark-ran" ] && echo ran || echo nothing)" nothing
+
+# ---- 13: the account's home is the tell program's working environment ----
+point=13
+mkdir -p "$T/other-home" "$T/context"
+export TELL_CONTEXT=$T/context
+cat > "$T/tell-context" <<'EOS'
+#!/usr/bin/env bash
+printf '%s|%s|%s\n' "$HOME" "$PWD" "${PATH##*:}" > "$TELL_CONTEXT/$POCKET_ID"
+EOS
+chmod +x "$T/tell-context"
+use tell-context
+want_context="$T/home|$T/home|$T/home/.local/bin"
+id=$(HOME=$T/other-home ask $'exit 0\n' --when-done "$S")
+tap "skip $id" > /dev/null
+check "waiter: tell sees the account's HOME, folder and PATH" "$(got "$T/context/$id" 10)" "$want_context"
+id=$(orphan_of)
+HOME=$T/other-home "$pocket" result "$id" > /dev/null
+check "catch-up: tell sees the account's HOME, folder and PATH" "$(got "$T/context/$id" 10)" "$want_context"
+
+# Make the fixture's account lookup fail only after ask has loaded the config and started the waiter.
+point=14
+id=$(TEST_ACCOUNT_HOME_FAIL=$T/no-account-home ask $'exit 0\n' --when-done "$S")
+: > "$T/no-account-home"
+tap "skip $id" > /dev/null
+for ((i = 0; i < 100; i++)); do
+  [ ! -e "$T/no-account-home.seen" ] && [ ! -s "$T/context/$id" ] || break
+  sleep 0.1
+done
+check "account lookup failed at delivery" "$([ -e "$T/no-account-home.seen" ] && echo yes || echo no)" yes
+check "missing account home: no program ran" "$([ -e "$T/context/$id" ] && echo ran || echo nothing)" nothing
+check "missing account home: delivery was not claimed" "$([ -e "$T/state/run/$id.whendone.fired" ] && echo claimed || echo pending)" pending
+rm -f "$T/no-account-home"
+"$pocket" result "$id" > /dev/null
+check "later catch-up: delivers after the account home is found" "$(got "$T/context/$id" 10)" "$want_context"
+use tell
+
+# ---- 15: a pending entry whose waiter is gone finishes during result --wait ----
+point=15
+# Keep these waits in a fresh state folder. On the scratch copy, mark the end of a catch-up
+# so the test can withdraw only after the first scan has actually finished, even on a busy host.
+# shellcheck disable=SC2016 # the marker variable is expanded by the scratch program when it runs
+awk '
+  /^whendone_catch_up\(\) \{/ { catch_up = 1 }
+  catch_up && /^}/ {
+    print "  if [ -n \"${TEST_CATCH_UP_DONE:-}\" ]; then echo done > \"$TEST_CATCH_UP_DONE\"; fi"
+    catch_up = 0
+  }
+  { print }
+' "$pocket" > "$T/checkout/bin/pocket-wait"
+chmod +x "$T/checkout/bin/pocket-wait"
+pocket=$T/checkout/bin/pocket-wait
+export POCKET_STATE_DIR=$T/wait-state
+id=$(TEST_CATCH_UP_DONE=$T/ask-catch-up ask $'exit 0\n')
+check "orphan wait: ask's catch-up finished" "$(got "$T/ask-catch-up" 10)" 'done'
+printf '%s\n120\n' "$S" > "$POCKET_STATE_DIR/run/$id.whendone"
+chmod 600 "$POCKET_STATE_DIR/run/$id.whendone"
+TEST_CATCH_UP_DONE=$T/wait-catch-up "$pocket" result "$id" --wait 30 > "$T/wait.out" 2>&1 & wait_pid=$!
+check "orphan wait: the first catch-up finished while pending" "$(got "$T/wait-catch-up" 10)" 'done'
+check "orphan wait: nobody told yet" "$(tells_of "$id")" 0
+"$pocket" withdraw "$id" --who test:asker > /dev/null
+wait "$wait_pid"; rc=$?
+check "orphan wait: withdraw ends the wait with 125" "$rc" 125
+check "orphan wait: prints withdrawn" "$(grep -c -x 'status withdrawn' "$T/wait.out")" 1
+# No pocket calls between withdraw and this assertion: an extra result could hide the regression.
+check "orphan wait: tells the session without another pocket command" "$(told "$id" 10)" "$(want "$id" withdrawn 125)|$HOME"
+sleep 2
+check "orphan wait: exactly one tell" "$(tells_of "$id")" 1
+
+# ---- 16: a live waiter and several simultaneous result waits still tell once ----
+point=16
+id=$(ask $'exit 0\n' --when-done "$S")
+wait_pids=()
+for i in 1 2 3; do
+  TEST_CATCH_UP_DONE=$T/live-wait-$i "$pocket" result "$id" --wait 30 > "$T/live-wait-$i.out" 2>&1 &
+  wait_pids+=("$!")
+done
+for i in 1 2 3; do
+  check "live waiter: wait $i has scanned while pending" "$(got "$T/live-wait-$i" 10)" 'done'
+done
+"$pocket" withdraw "$id" --who test:asker > /dev/null
+for pid in "${wait_pids[@]}"; do
+  wait "$pid"; rc=$?
+  check "live waiter: a result wait exits 125" "$rc" 125
+done
+check "live waiter and concurrent waits: the session is told" "$(told "$id" 10)" "$(want "$id" withdrawn 125)|$HOME"
+sleep 2
+check "live waiter and concurrent waits: exactly one tell" "$(tells_of "$id")" 1
+
+# An already-ended orphan is also caught up once by concurrent result waits on the base.
+id=$(TEST_CATCH_UP_DONE=$T/ended-ask-catch-up ask $'exit 0\n')
+check "ended orphan: ask's catch-up finished" "$(got "$T/ended-ask-catch-up" 10)" 'done'
+"$pocket" withdraw "$id" --who test:asker > /dev/null
+printf '%s\n120\n' "$S" > "$POCKET_STATE_DIR/run/$id.whendone"
+chmod 600 "$POCKET_STATE_DIR/run/$id.whendone"
+wait_pids=()
+for i in 1 2 3; do
+  "$pocket" result "$id" --wait 30 > /dev/null 2>&1 & wait_pids+=("$!")
+done
+for pid in "${wait_pids[@]}"; do
+  wait "$pid"; rc=$?
+  check "ended orphan: a result wait exits 125" "$rc" 125
+done
+check "ended orphan and concurrent waits: the session is told" "$(told "$id" 10)" "$(want "$id" withdrawn 125)|$HOME"
+sleep 2
+check "ended orphan and concurrent waits: exactly one tell" "$(tells_of "$id")" 1
+
+# ---- 17: a wait's own deadline is not the end of an entry ----
+point=17
+id=$(ask $'exit 0\n')
+printf '%s\n120\n' "$S" > "$POCKET_STATE_DIR/run/$id.whendone"
+chmod 600 "$POCKET_STATE_DIR/run/$id.whendone"
+"$pocket" result "$id" --wait 2 > "$T/timed-wait.out" 2>&1; rc=$?
+check "pending orphan: wait deadline exits 124" "$rc" 124
+check "pending orphan: wait prints pending" "$(grep -c -x 'status pending' "$T/timed-wait.out")" 1
+check "pending orphan: deadline delivered no tell" "$(tells_of "$id")" 0
+check "pending orphan: deadline left the tell unclaimed" "$([ -e "$POCKET_STATE_DIR/run/$id.whendone.fired" ] && echo claimed || echo pending)" pending
 
 if [ "$fail" = 0 ]; then echo "all when-done tests passed"; else printf '%s\n' "${first[@]}"; fi
 exit "$fail"

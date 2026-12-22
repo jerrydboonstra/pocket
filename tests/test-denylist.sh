@@ -24,6 +24,15 @@ done
 door_setup "$T/home"
 fail=0
 second_asks=0   # refused cases asked a second time, in upper case
+have_realpath=no
+if command -v realpath >/dev/null; then have_realpath=yes; fi
+skipped_scratch=0
+# Count only cases that need a scratch path to resolve; every refusal case still runs.
+needs_realpath() {
+  [ "$have_realpath" = yes ] && return 0
+  skipped_scratch=$((skipped_scratch + 1))
+  return 1
+}
 check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got '$2', want '$3'"; fail=1; fi; }
 tap() { SSH_ORIGINAL_COMMAND=$1 SSH_CONNECTION="1.2.3.4 5 6.7.8.9 22" "$pocket" --door; }
 entries() { ls "$T/state/run" | grep -c '\.cmd$'; }
@@ -259,7 +268,7 @@ refused "recursive rm outside scratch" "rm -rf $T/scratch/"
 refused "recursive rm outside scratch" "find $T -name x | xargs rm -rf"
 refused "recursive rm outside scratch" "find $T -exec rm -rf {} +"
 refused "recursive rm outside scratch" "if true; then rm -rf $T/ran; fi"
-allowed "rm -rf $S/a $S/b" ""
+needs_realpath && allowed "rm -rf $S/a $S/b" ""
 # a glob in a scratch path counts as outside: bash before 5.2 expands .? to .., which climbs out of the prefix
 refused "recursive rm outside scratch" "rm -rf $S/.?/outside"
 refused "recursive rm outside scratch" "rm -rf $S/.?/.?/.?/x"
@@ -267,8 +276,8 @@ refused "recursive rm outside scratch" "rm -rf $S/*/../x"
 refused "recursive rm outside scratch" "rm -rf $S/.*"
 refused "recursive rm outside scratch" "rm -rf $S/[.][.]/x"
 refused "recursive rm outside scratch" "rm -rf $S/sub/*"
-allowed "rm -rf $S/sub" ""
-allowed "rm -rf $T/scratch/denylist-test-missing" ""
+needs_realpath && allowed "rm -rf $S/sub" ""
+needs_realpath && allowed "rm -rf $T/scratch/denylist-test-missing" ""
 
 # a path is judged by where it leads: a link in scratch that leads outside makes the path outside, at ask and at the tap
 mkdir -p "$T/scratch/real-dir" "$T/outside/x"
@@ -282,31 +291,33 @@ refused "recursive rm outside scratch" "rm -rf $T/scratch/out-link/x/missing"
 refused "recursive rm outside scratch" "rm -rf $T/scratch/out-link-final"
 refused "recursive rm outside scratch" "rm -rf $T/scratch/dangling-link/x"
 refused "recursive rm outside scratch" "rm -rf $T/scratch/real-dir $T/scratch/out-link/x"
-queued "rm -rf $T/scratch/real-dir"
-queued "rm -rf $T/scratch/real-dir/missing"
-queued "rm -rf $T/scratch/in-link/x"
-queued "rm -rf $T/scratch/in-link/"
+needs_realpath && queued "rm -rf $T/scratch/real-dir"
+needs_realpath && queued "rm -rf $T/scratch/real-dir/missing"
+needs_realpath && queued "rm -rf $T/scratch/in-link/x"
+needs_realpath && queued "rm -rf $T/scratch/in-link/"
 # the final part of a path may itself be a link: one that leads outside is refused, even though rm would remove only the link
 refused "recursive rm outside scratch" "rm -rf $T/scratch/dangling-link"
-queued "rm -rf $T/scratch/in-link"
+needs_realpath && queued "rm -rf $T/scratch/in-link"
 # a scratch folder that is itself reached through a link (as a Mac's /tmp is), and a second prefix that does not exist
 mkdir -p "$T/real-prefix/sub"
 ln -s "$T/real-prefix" "$T/link-prefix"
 saved_prefixes=$POCKET_SCRATCH_PREFIXES
 export POCKET_SCRATCH_PREFIXES="$T/missing-prefix/ $T/link-prefix/"
-queued "rm -rf $T/link-prefix/sub"
-queued "rm -rf $T/link-prefix/sub/missing"
+needs_realpath && queued "rm -rf $T/link-prefix/sub"
+needs_realpath && queued "rm -rf $T/link-prefix/sub/missing"
 refused "recursive rm outside scratch" "rm -rf $T/missing-prefix/sub"
 export POCKET_SCRATCH_PREFIXES=$saved_prefixes
 # the same, when the link is made after the ask: the tap is what refuses it
-late_ask=$(printf 'rm -rf %s/scratch/late-link/x\n' "$T" | "$pocket" ask --item deny-item --who test:asker --why testing 2>/dev/null)
-check "a path through a link that does not exist yet is queued" "$(grep -c -E '^[0-9a-f]{8}$' <<<"$late_ask")" 1
-ln -s "$T/outside" "$T/scratch/late-link"
-late_hash=$(hashof "$late_ask")
-out=$(tap "run $late_ask $late_hash" 2>&1); check "the tap refuses a link made after the ask: exit" "$?" 2
-check "the tap refuses a link made after the ask: reason" "$(grep -c '^refused: recursive rm outside scratch$' <<<"$out")" 1
-check "the tap refuses a link made after the ask: status" "$(cat "$T/state/run/$late_ask.status")" refused
-check "nothing outside scratch was removed at the tap" "$(ls "$T/outside")" x
+if needs_realpath; then
+  late_ask=$(printf 'rm -rf %s/scratch/late-link/x\n' "$T" | "$pocket" ask --item deny-item --who test:asker --why testing 2>/dev/null)
+  check "a path through a link that does not exist yet is queued" "$(grep -c -E '^[0-9a-f]{8}$' <<<"$late_ask")" 1
+  ln -s "$T/outside" "$T/scratch/late-link"
+  late_hash=$(hashof "$late_ask")
+  out=$(tap "run $late_ask $late_hash" 2>&1); check "the tap refuses a link made after the ask: exit" "$?" 2
+  check "the tap refuses a link made after the ask: reason" "$(grep -c '^refused: recursive rm outside scratch$' <<<"$out")" 1
+  check "the tap refuses a link made after the ask: status" "$(cat "$T/state/run/$late_ask.status")" refused
+  check "nothing outside scratch was removed at the tap" "$(ls "$T/outside")" x
+fi
 # a host with no realpath cannot tell where a path leads: every scratch path counts as outside
 mkdir -p "$T/norealpath"
 for d in $(printf '%s' "$PATH" | tr ':' ' '); do
@@ -324,11 +335,13 @@ queued "rm -f $T/ran/a"   # the stand-in search path still works for what needs 
 PATH=$saved_path
 # the default scratch folder, where a Mac's /tmp is itself a link: it works when this host has that folder
 default_scratch=/tmp/claude-$(id -u)
-if [ -d "$default_scratch" ]; then
-  out=$(printf 'rm -rf %s/denylist-test-missing\n' "$default_scratch" | env -u POCKET_SCRATCH_PREFIXES "$pocket" ask --item deny-item --who test:asker --why testing 2>&1)
-  check "the default scratch folder still queues" "$(grep -c -E '^[0-9a-f]{8}$' <<<"$out")" 1
-else
-  echo "skip the default scratch folder: $default_scratch does not exist on this host"
+if needs_realpath; then
+  if [ -d "$default_scratch" ]; then
+    out=$(printf 'rm -rf %s/denylist-test-missing\n' "$default_scratch" | env -u POCKET_SCRATCH_PREFIXES "$pocket" ask --item deny-item --who test:asker --why testing 2>&1)
+    check "the default scratch folder still queues" "$(grep -c -E '^[0-9a-f]{8}$' <<<"$out")" 1
+  else
+    echo "skip the default scratch folder: $default_scratch does not exist on this host"
+  fi
 fi
 allowed "rm -f $T/ran/a" ""
 # 4: sudo
@@ -521,7 +534,7 @@ queued "gtimeout --signal=KILL 5 /usr/bin/git -C /tmp/repo push origin HEAD:main
 refused "delete of main" "gtimeout --signal=KILL 5 /usr/bin/git -C /tmp/repo push --delete origin main"
 refused "recursive rm outside scratch" "sh -c 'rm -rf ~/x'"
 refused "recursive rm outside scratch" "echo rm -rf x"    # a false hit, on purpose: it costs a bash block
-allowed "timeout 5 rm -rf $S/c" ""
+needs_realpath && allowed "timeout 5 rm -rf $S/c" ""
 allowed "nice -n 5 git push origin feature/x" "stub git push origin feature/x"
 # every GLOBAL_DENY entry, behind a wrapper with a value: a new entry whose first word deny_problem does not check
 # from fails here
@@ -615,4 +628,5 @@ recheck "recursive rm outside scratch" "rm -rf /tmp/denylist-empty-scratch"
 export POCKET_SCRATCH_PREFIXES=$saved_prefixes POCKET_CONFIG=$saved_config
 
 check "refused cases were asked again in upper case" "$([ "$second_asks" -gt 0 ] && echo yes || echo no)" yes
+[ "$skipped_scratch" = 0 ] || echo "skipped $skipped_scratch scratch cases: no realpath on this host"
 [ "$fail" = 0 ] && echo "all denylist tests passed" || { echo "denylist tests FAILED"; exit 1; }

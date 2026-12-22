@@ -1478,7 +1478,8 @@ pipe_shell() {
         sub(/^([ \t\n]|#[^\n]*)*/, "", s)                # blank lines and comment lines may follow a |
         while (gsub(/\$\([^()]*\)/, "x", s)) ; gsub(/`[^`]*`/, "x", s); gsub(/\$(\{[^}]*\}|[a-z_][a-z0-9_]*)/, "x", s)   # a substitution or variable is one word
         s = plain(s)
-        gsub(/&?[<>]+&?[ \t]*[^ \t\n;&|()<>\001]*/, " ", s); gsub(/\003/, " ", s)  # a redirection and its target, which may hold a quoted blank and ends at ||
+        # plain has masked escaped and nonmatching quotes; a target is one word made from plain or quoted parts, and ends at ||
+    gsub(/&?[<>]+&?[ \t]*([^ \t\n;&|()<>"\047\001]|"[^"]*"|\047[^\047]*\047)*/, " ", s); gsub(/\003/, " ", s)
         if (match(s, /[;&\n\001\004)]/)) s = substr(s, 1, RSTART - 1)   # where the command ends
         gsub(/[\t(`]/, " ", s); gsub(/[{}$]/, "", s)
         m = split(s, w, " "); cmd = ""; skip = 0; open = ""
@@ -1821,6 +1822,7 @@ verb_result_wait() {  # id [seconds]
   if [ $# -ge 2 ]; then deadline=$(( $(date +%s) + 10#$2 )); fi
   wait_finished "$id" "$deadline"; rc=$?
   [ "$rc" -ne 2 ] || refuse_tap "$NO_ENTRY"
+  [ "$rc" -ne 0 ] || detach whendone_catch_up
   quiet_pipe print_result "$id" "$WAITED_ST" when-done
   [ "$rc" -eq 124 ] || rc=$WAITED_CODE
   exit "$rc"
@@ -1908,7 +1910,7 @@ whendone_catch_up() {
 }
 whendone_fire() {  # id status code
   local id=$1 st=$2 code=$3 record=$RUN_DIR/$1.whendone log=$RUN_DIR/$1.whendone.log
-  local session='' limit='' extra='' problem='' ending item msg work pid reader watchdog rc result _
+  local session='' limit='' extra='' problem='' ending item msg account_home work pid reader watchdog rc result _
   if ! whendone_readable "$id"; then
     problem="its record is not a plain file of yours"
   else
@@ -1937,6 +1939,8 @@ whendone_fire() {  # id status code
     return 0
   fi
   # set up before the claim: if this fails, a later catch-up can still tell
+  account_home=$(_pocket_account_home) || return 0
+  [ -d "$account_home" ] && [ -x "$account_home" ] || return 0
   work=$(mktemp -d "$RUN_DIR/$id.wd.XXXXXX") || return 0
   mkfifo "$work/pipe" || { rm -rf "$work"; return 0; }
   whendone_claim "$id" fired || { rm -rf "$work"; return 0; }
@@ -1951,11 +1955,11 @@ whendone_fire() {  # id status code
     cat > /dev/null ) 2> /dev/null &
   reader=$!
   ( umask "$CALLER_UMASK"
-    cd -- "$HOME" || exit 1
-    # the environment a run gets, whoever fires it: the caller's LC_ALL, the run's PATH, none of the door's variables
-    exec env -u LC_ALL -u SSH_ORIGINAL_COMMAND -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY -u BASH_ENV \
+    cd -- "$account_home" || exit 1
+    # the account's HOME and run PATH, the caller's LC_ALL, none of the door's variables
+    exec /usr/bin/env -u LC_ALL -u SSH_ORIGINAL_COMMAND -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY -u BASH_ENV \
       ${CALLER_LC_ALL_SET:+"LC_ALL=$CALLER_LC_ALL"} \
-      PATH="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$HOME/.local/bin" \
+      HOME="$account_home" PATH="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$account_home/.local/bin" \
       POCKET_ID="$id" POCKET_EXIT="$code" POCKET_ENDING="$ending" POCKET_ITEM="$item" POCKET_SESSION="$session" \
       "$cfg_tell_command" "$session" "$msg" ) < /dev/null > "$work/pipe" 2>&1 &
   pid=$!
@@ -2511,10 +2515,10 @@ else
     case $link in /*) self=$link ;; *) self=${self%/*}/$link ;; esac
   done
   case $self in */*) self_dir=${self%/*} ;; *) self_dir=. ;; esac
-  if [ -r "$self_dir/../lib/config.sh" ]; then
-    lib=$self_dir/../lib
-  elif [ -r "$self_dir/../share/pocket/lib/config.sh" ]; then   # an install: ~/.local/bin/pocket, ~/.local/share/pocket/lib
+  if [ -r "$self_dir/../share/pocket/lib/config.sh" ]; then   # an install: ~/.local/bin/pocket, ~/.local/share/pocket/lib
     lib=$self_dir/../share/pocket/lib
+  elif [ -r "$self_dir/../lib/config.sh" ]; then
+    lib=$self_dir/../lib
   else
     acct_user=$(/usr/bin/id -un) && [[ $acct_user =~ ^[A-Za-z0-9._][A-Za-z0-9._-]*$ ]] || acct_user=nobody
     acct_home=$(eval "printf '%s' ~$acct_user" 2>/dev/null) || acct_home=/nonexistent

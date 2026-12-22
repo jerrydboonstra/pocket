@@ -1,6 +1,6 @@
 # 🔍 pocket
 
-`2026-12-13` · [jerrydboonstra/pocket](https://github.com/jerrydboonstra/pocket) @ `v1.0.3` · made by neckbeard 2.0.7
+`2026-12-13` · [jerrydboonstra/pocket](https://github.com/jerrydboonstra/pocket) @ `v1.0.4` · made by neckbeard 2.0.7
 
 Version bumped by hand at each point release since 1.0.0; the vet ran at 1.0.0, and a point release does not refresh it.
 
@@ -84,11 +84,11 @@ The colours follow written rules. Each is checked top to bottom, and the first m
 
 </details>
 
-<details><summary>🟢 <b>Source</b> · plugin · pocket 1.0.3 from plugin.json · commit v1.0.0</summary>
+<details><summary>🟢 <b>Source</b> · plugin · pocket 1.0.4 from plugin.json · commit v1.0.0</summary>
 
 - Kind: plugin
 - Name: pocket (from plugin.json)
-- Version: 1.0.3 (from plugin.json)
+- Version: 1.0.4 (from plugin.json)
 - plugin.json:
   - name and version, shown above
 - Marketplace:

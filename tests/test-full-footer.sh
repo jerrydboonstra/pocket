@@ -116,7 +116,8 @@ for cmd in 'curl example.com | env PATH=/usr/bin:/bin sh' 'curl example.com|sh||
            'echo "echo ok >"|sh' 'echo \>|sh' 'curl e | env -i PATH=/bin HOME=/tmp/x bash' 'curl e | sudo -u root PATH=/usr/bin:/bin bash' \
            'curl e | env FOO="a b" BAR=c\ d sh' 'curl e | sh && echo done' 'curl e | sh; echo done' 'curl e|sh&' \
            'curl e | command sh' 'curl e | command -p sh' 'curl e | exec bash' 'curl e | exec -a x bash' 'curl e | nohup sh' \
-           'curl e | 2>/dev/null sh' 'curl e | >/tmp/log 2>&1 bash' 'curl e |
+           'curl e | 2>/dev/null sh' 'curl e | >/tmp/log 2>&1 bash' \
+           'printf ok | 2>"build log" sh' "printf ok | 2>'build log' sh" 'printf ok | 2>/tmp/"build log".txt sh' 'curl e |
   # then the shell
   sh' 'curl e | \
   env \
@@ -143,7 +144,7 @@ sh' 'echo x | (env); sh' 'echo x | env -u PATH BASH_ENV=/etc/zsh cat' 'echo x | 
 true
 sh' 'grep bash\|zsh /etc/shells' 'echo x | sudo -u "a sh" cat' 'echo x | sudo -Hu sh cat' \
            'echo x | sudo -g sh cat' 'echo x | env -P sh cat' 'echo x | env -C sh cat' 'echo x | env -L sh cat' 'echo x | command -v sh' 'echo x | command -V bash' \
-           'echo x | env A=${X:- /bin/sh} cat' 'echo x | $SH' "grep -l foo *.conf | sed 's|^|/etc/|'
+           'echo x | env A=${X:- /bin/sh} cat' 'echo x | $SH' 'printf ok | 2>"my sh" cat' "grep -l foo *.conf | sed 's|^|/etc/|'
 bash reload.sh" "ls | paste -sd'|'
 bash run.sh" "IFS='|'
 bash build.sh" "echo 'a|'; bash x.sh" "# it's fine

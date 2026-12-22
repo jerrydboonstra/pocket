@@ -33,6 +33,28 @@ for entry in pocket phone; do
   out=$(clean SSH_ORIGINAL_COMMAND=state "$bin/$entry" 2>&1); rc=$?
   check "$entry: old key line refused" "$rc:$(grep -c 'pocket key add' <<<"$out")" 2:1
 done
+
+# An installed copy should use its own config loader even when the general lib folder exists.
+mkdir -p "$H/.local/lib"
+printf '# unrelated library fixture, no pocket config loader\n' > "$H/.local/lib/config.sh"
+out=$(clean "$bin/pocket" state 2>&1); rc=$?
+check "install layout: own config loader takes precedence" "$rc:$out" "0:$d"
+rm "$H/.local/lib/config.sh"; rmdir "$H/.local/lib"
+
+# A standalone copy uses the account's install if present; a missing one names the account path.
+# where only reads state and all caller paths are confined to the scratch fixture.
+mkdir -p "$T/standalone/bin" "$T/other-home/.local/share/pocket/lib"
+cp "$root/bin/pocket" "$T/standalone/bin/pocket"
+printf '# unrelated library fixture, no pocket config loader\n' > "$T/other-home/.local/share/pocket/lib/config.sh"
+account_home=$(bash -c '. "$1"; _pocket_account_home' _ "$root/lib/config.sh")
+account_lib=$account_home/.local/share/pocket/lib/config.sh
+out=$(env -i HOME="$T/other-home" PATH="$PATH" POCKET_CONFIG="$T/no-config" POCKET_DENY="$T/no-deny" \
+  POCKET_STATE_DIR="$T/standalone-state" POCKET_IDLE_S=600 bash "$T/standalone/bin/pocket" where 2>&1); rc=$?
+if [ -r "$account_lib" ]; then
+  check "standalone: account library answers with the caller HOME isolated" "$rc:$out" "0:phone idle 10 min"
+else
+  check "standalone: missing library names the account path" "$rc:$out" "0:pocket: $account_lib is missing: run pocket's install.sh"$'\n'"unknown bad config"
+fi
 # Upgrade a recognised legacy wrapper without --force, then prove both forms are idempotent.
 printf '#!/usr/bin/env bash\nexec %q "$@"\n' "$bin/pocket" > "$bin/phone"
 check "install over the old wrapper: exit" "$(install_pocket)" 0
