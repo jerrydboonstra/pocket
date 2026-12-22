@@ -37,6 +37,9 @@ tee "$SSH_STDIN" | HOME=$FAKE_HOME NOTIFY_RECORD=$NOTIFY_RECORD "${STUB_SHELL:-b
 STUB
 chmod +x "$T/bin/ssh"
 export POCKET_NOTIFY_SSH=$T/bin/ssh FAKE_HOME=$H NOTIFY_RECORD=$T/notify.args SSH_ARGV=$T/ssh.argv SSH_STDIN=$T/ssh.stdin
+# macOS's bash 3.2 now and then prints this on stderr as pocket starts a background step, in ask before the id
+STRAY=': child setpgid \([0-9]+ to [0-9]+\): Operation not permitted$'
+err_lines() { grep -a -v -E -e "$STRAY" "$T/err"; }   # what pocket itself wrote there
 ask() { printf '%s' "$1" | "$pocket" ask --item "${3:-notify-item}" --who "${4:-test:asker}" --why "$2"; }
 # the notify command's recorded arguments: how many, and the Nth whole, newlines included
 argc() { tr -cd '\000' < "$T/notify.args" | wc -c | tr -d ' '; }
@@ -240,7 +243,7 @@ check "a refused push: result names the HTTP error, not the login line" "$(grep 
 stub 0 "notify: reading keys"
 id=$(ask $'echo p2\n' "push sent" 2>"$T/err")
 check "a sent push: result says sent" "$(grep '^push:' <("$pocket" result "$id"))" "push: sent"
-check "a sent push prints no warning but the --does hint" "$(grep -v -c 'no --does' "$T/err")" 0
+check "a sent push prints no warning but the --does hint" "$(err_lines | grep -v -c 'no --does')" 0
 stub 0
 id=$(ask $'echo p4\n' "push no path line" 2>"$T/err")
 check "a push with no stderr: result says sent" "$(grep '^push:' <("$pocket" result "$id"))" "push: sent"
@@ -287,7 +290,7 @@ sent_card() {  # where
   check "$1: the message, in the card's layout" "$(field message | sed -E 's/ · [0-9]{2}:[0-9]{2}$/ · TIME/')" '<b>pay &lt;it&gt;</b>\nGo runs it · Skip drops it\ntest:asker · push-item · TIME'
   check "$1: the link, priority and html" "$(field url) $(field url_title) $(field priority) $(field html)" "shortcuts://run-shortcut?name=Test%20Door&input=text&text=$id Open in Test Door 0 1"
   check "$1: the entry's push line" "$("$pocket" result "$id" | grep '^push:')" "push: sent"
-  check "$1: no warning" "$(wc -c < "$T/err" | tr -d ' ')" 0
+  check "$1: no warning" "$(err_lines | wc -c | tr -d ' ')" 0
   check "$1: both keys reached curl's standard input" "$(field user) $(field token)" "$UKEY $AKEY"
   check "$1: no key in curl's arguments" "$(grep -c -F -e "$UKEY" -e "$AKEY" "$CURL_ARGV")" 0
 }
@@ -306,7 +309,7 @@ for host in notify-host ''; do
   check "$where, HTTP 400: result names it" "$("$pocket" result "$id" | grep '^push:')" "push: NOT sent (exit 1: pocket: push: Pushover returned HTTP 400)"
   id=$(po "POCKET_NOTIFY_HOST=$host" "POCKET_PUSH_APP_TOKEN_COMMAND=$T/bin/nothing" 'bad key command')
   check "$where, bad key command: queued, no request, one line naming the setting" \
-    "$(cat "$T/state/run/$id.status") $([ -e "$CURL_ARGV" ] && echo sent || echo quiet) $(grep -v -c 'no --does' "$T/err") $(grep -c push_app_token_command "$T/err")" "pending quiet 1 1"
+    "$(cat "$T/state/run/$id.status") $([ -e "$CURL_ARGV" ] && echo sent || echo quiet) $(err_lines | grep -v -c 'no --does') $(grep -c push_app_token_command "$T/err")" "pending quiet 1 1"
   id=$(po "POCKET_NOTIFY_HOST=$host" POCKET_PUSH_BACKEND=none 'backend none')
   check "$where, push_backend=none: not recorded as sent" "$("$pocket" result "$id" | grep '^push:')" "push: NOT sent (push_backend=none)"
 done
@@ -317,18 +320,23 @@ check "pushover: a bold TIP=<hash> is sent" "$("$pocket" result "$id" | grep '^p
 # A 71-character --does prints a hint after the id, and that write meets the closed pipe. The reader keeps the first line
 # (the id); the ask runs to its end inside the command substitution before the result is read.
 LONG_DOES='Start the nightly build of the docs site and then publish it to staging'   # 71 characters
+# head -1, but for bash's own stray line, which is no line of the ask's; grep -m 1 stops reading at its line, as head does
+first_line() { grep -a -m 1 -v -E -e "$STRAY"; }
 early() {  # [NAME=value ...]: an ask whose reader closes early; prints the id the reader got, its exit status goes to early.rc
   local -a vars=()
   while [[ ${1-} == *=* ]]; do vars+=("$1"); shift; done
   rm -f "$T/early.rc"
   { printf 'echo e\n' | env ${vars[@]+"${vars[@]}"} "$pocket" ask --item early-item --who test:asker --why "closed early" \
-      --does "$LONG_DOES" 2>&1; echo $? > "$T/early.rc"; } | head -1
+      --does "$LONG_DOES" 2>&1; echo $? > "$T/early.rc"; } | first_line
 }
 # exact <id> <line>: yes when the entry's push record is that line and a newline, byte for byte. bash 3.2 keeps what it
 # could not write to the closed pipe and writes it with its next output, so a grep for the line is not enough.
 exact() {
   if cmp -s <(printf '%s\n' "$2") "$T/state/run/$1.push"; then echo exact; else echo "got:"; cat "$T/state/run/$1.push"; fi
 }
+check "the early reader passes over bash's stray line" \
+  "$(printf '%s\n' "$pocket: child setpgid (79085 to 79085): Operation not permitted" 0a1b2c3d | first_line)" 0a1b2c3d
+check "the early reader keeps any other first line" "$(printf '%s\n' 'pocket: a warning' 0a1b2c3d | first_line)" "pocket: a warning"
 stub 0
 for n in 1 2 3; do
   id=$(early POCKET_NOTIFY=command)
