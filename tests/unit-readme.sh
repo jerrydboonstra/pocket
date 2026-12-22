@@ -12,6 +12,35 @@ section() { awk -v h="$1" '$0 == h { f = 1; next } /^#/ { f = 0 } f' "${2:-$read
 # line_of <text> <section text>: the number of the first line holding it, or nothing
 line_of() { grep -n -F -e "$1" <<<"$2" | head -n 1 | cut -d: -f1; }
 
+# The tell command's account environment and the two opt-in examples in the reference.
+# shellcheck disable=SC2016 # the backticks are the literal Markdown being searched for
+check "tell docs: account home, HOME and PATH" "$(grep -c -F 'in your account'\''s home, with `HOME` set to it and your account'\''s `PATH`' "$reference")" 1
+# shellcheck disable=SC2016 # the backticks are the literal Markdown being searched for
+check "tell docs: the reboot exception includes HOME" "$(grep -c -F 'Apart from `HOME`, `PATH` and the variables above' "$reference")" 1
+check "tell docs: marked osascript example and linked tell-meow script, both valid bash" "$(python3 -I - "$reference" "$here/../examples/tell-meow" <<'PY'
+import re
+import subprocess
+import sys
+
+text = open(sys.argv[1], encoding="utf-8").read()
+verbs = text.split("## Verbs\n", 1)[1].split("\n## ", 1)[0]
+marker = "# Example: pocket does not install or run this by default\n"
+blocks = re.findall(r"^```bash\n(.*?)^```$", verbs, re.M | re.S)
+examples = [block for block in blocks if block.startswith(marker)]
+if len(examples) != 1 or not re.search(r"^/usr/bin/osascript ", examples[0], re.M):
+    print("expected one marked osascript example")
+elif "[tell-meow](../examples/tell-meow)" not in verbs:
+    print("missing tell-meow pointer")
+elif any(re.search(r'^meow(?: -C "[^"\n]+")? tell ', block, re.M) for block in blocks):
+    print("duplicate inline meow tell example")
+elif (subprocess.run(["bash", "-n"], input=examples[0], text=True).returncode
+      or subprocess.run(["bash", "-n", sys.argv[2]]).returncode):
+    print("example syntax failed")
+else:
+    print("both examples valid")
+PY
+)" "both examples valid"
+
 # "A Home Screen icon": the control is switched from icon to picture before the image is chosen
 icon=$(section '## A Home Screen icon' "$phone")
 switch=$(line_of 'switch the control from icon to picture' "$icon")

@@ -166,7 +166,7 @@ _pocket_read_deny() {  # path
 }
 
 # The account's own home folder, from the user database: HOME is the caller's to set. Tests append a redefinition of this
-# function to a temporary copy of this file (nothing else in pocket reads it).
+# function to a temporary copy of this file.
 _pocket_account_home() {
   local u h
   u=$(/usr/bin/id -un) && [[ $u =~ ^[A-Za-z0-9._][A-Za-z0-9._-]*$ ]] || return 1   # not through PATH; a name can't be `-` or `+`
