@@ -33,6 +33,15 @@ needs_realpath() {
   skipped_scratch=$((skipped_scratch + 1))
   return 1
 }
+have_timeout=no
+if command -v timeout >/dev/null; then have_timeout=yes; fi
+skipped_timeout=0
+# The same for the cases that run timeout, which not every host has (an older macOS without coreutils).
+needs_timeout() {
+  [ "$have_timeout" = yes ] && return 0
+  skipped_timeout=$((skipped_timeout + 1))
+  return 1
+}
 check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got '$2', want '$3'"; fail=1; fi; }
 tap() { SSH_ORIGINAL_COMMAND=$1 SSH_CONNECTION="1.2.3.4 5 6.7.8.9 22" "$pocket" --door; }
 entries() { ls "$T/state/run" | grep -c '\.cmd$'; }
@@ -64,13 +73,17 @@ queued() {  # text
   check "one more entry [$1]" "$(entries)" "$((before + 1))"
 }
 # allowed at ask, and run does not refuse it; the text runs with the stub git and make first on PATH
+# The id and the run's report are read from stdout alone: ask prints its --does hint on stderr, and macOS's bash 3.2 now
+# and then a line of its own. An ask that gives no id fails here, with what it said, so a case can't end without its run.
 allowed() {  # text, a line its output must hold
-  local id out
-  id=$(printf 'export PATH=%s/stub:$PATH\n%s\n' "$T" "$1" | "$pocket" ask --item deny-item --who test:asker --why testing 2>&1)
-  check "ask queues [$1]" "$(grep -c -E '^[0-9a-f]{8}$' <<<"$id")" 1
-  [[ $id =~ ^[0-9a-f]{8}$ ]] || return
-  out=$(tap "run $id $(hashof "$id")" 2>&1)
+  local id got out
+  id=$(printf 'export PATH=%s/stub:$PATH\n%s\n' "$T" "$1" | "$pocket" ask --item deny-item --who test:asker --why testing 2>"$T/ask.err")
+  [[ $id =~ ^[0-9a-f]{8}$ ]] && got="an id" || got="no id: $id$(cat "$T/ask.err")"
+  check "ask queues [$1]" "$got" "an id"
+  [ "$got" = "an id" ] || return
+  out=$(tap "run $id $(hashof "$id")" 2>"$T/run.err")
   check "run is not refused [$1]" "$(sed -n 5p <<<"$out")" "status done"
+  [ "$(sed -n 5p <<<"$out")" = "status done" ] || { echo "the run said:"; printf '%s\n' "$out"; cat "$T/run.err"; }
   [ -z "$2" ] || check "run output [$1]" "$(grep -c -F -x -e "$2" <<<"$out")" 1
 }
 
@@ -239,7 +252,7 @@ refused "force push" $'echo hi # x\\\ngit push \\\n--force origin x \\'
 # two backslashes are one literal backslash, so the line does not continue: this prune push names no branch, and the
 # --force on the next line is no part of the push
 refused "delete of main" $'git push --prune origin \\\\\nfeature/x'
-allowed $'git push origin feature/x \\\\\n--force' "stub git push origin feature/x"
+queued $'git push origin feature/x \\\\\n--force'    # not run: --force would be a command of its own
 # 2e: the remote is not a branch
 allowed "git push --delete main old-branch" "stub git push --delete main old-branch"
 allowed "git push main feature/x" "stub git push main feature/x"
@@ -525,7 +538,7 @@ refused "recursive rm outside scratch" "nice -n 10 rm -rf ~/x"
 refused "recursive rm outside scratch" "env -u FOO rm -rf ~/x"
 refused "recursive rm outside scratch" "xargs -n 1 rm -r"
 refused "force push" "nice -n 5 git push -f origin x"
-allowed "timeout 9 git push origin main" "stub git push origin main"
+needs_timeout && allowed "timeout 9 git push origin main" "stub git push origin main"
 refused "delete of main" "timeout 9 git push --delete origin main"
 refused "force push" "timeout 9 git push -f origin main"
 refused "recursive rm outside scratch" "stdbuf -oL rm -rf ~/x"
@@ -534,7 +547,7 @@ queued "gtimeout --signal=KILL 5 /usr/bin/git -C /tmp/repo push origin HEAD:main
 refused "delete of main" "gtimeout --signal=KILL 5 /usr/bin/git -C /tmp/repo push --delete origin main"
 refused "recursive rm outside scratch" "sh -c 'rm -rf ~/x'"
 refused "recursive rm outside scratch" "echo rm -rf x"    # a false hit, on purpose: it costs a bash block
-needs_realpath && allowed "timeout 5 rm -rf $S/c" ""
+needs_realpath && needs_timeout && allowed "timeout 5 rm -rf $S/c" ""
 allowed "nice -n 5 git push origin feature/x" "stub git push origin feature/x"
 # every GLOBAL_DENY entry, behind a wrapper with a value: a new entry whose first word deny_problem does not check
 # from fails here
@@ -629,4 +642,5 @@ export POCKET_SCRATCH_PREFIXES=$saved_prefixes POCKET_CONFIG=$saved_config
 
 check "refused cases were asked again in upper case" "$([ "$second_asks" -gt 0 ] && echo yes || echo no)" yes
 [ "$skipped_scratch" = 0 ] || echo "skipped $skipped_scratch scratch cases: no realpath on this host"
+[ "$skipped_timeout" = 0 ] || echo "skipped $skipped_timeout timeout cases: no timeout on this host"
 [ "$fail" = 0 ] && echo "all denylist tests passed" || { echo "denylist tests FAILED"; exit 1; }
