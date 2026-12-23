@@ -12,7 +12,7 @@ check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got '$2',
 
 C=$T/copy
 mkdir -p "$C/tests/helpers" "$T/home" "$T/chosen"
-cp -R "$root/Makefile" "$root/install.sh" "$root/VERSION" "$root/bin" "$root/lib" "$root/assets" "$C/"
+cp -R "$root/Makefile" "$root/install.sh" "$root/VERSION" "$root/bin" "$root/lib" "$root/assets" "$root/examples" "$C/"
 [ ! -f "$root/tests/helpers/suite.sh" ] || cp "$root/tests/helpers/suite.sh" "$C/tests/helpers/"
 real=$(command -v bash)
 chosen=$T/chosen/bash

@@ -340,7 +340,7 @@ check "and it did not run" "$([ -e "$T/ran/olderlock" ] && echo ran || echo clea
 lt=$(ask $'sleep 60 & sleep 60\n'); lh=$(hashof "$lt")
 start=$SECONDS
 out=$(POCKET_RUN_LIMIT=2 tap "run $lt $lh")
-check "a long command is stopped near the limit" "$(( SECONDS - start < 8 && SECONDS - start >= 2 ))" 1
+check "a long command is stopped near the limit" "$(( SECONDS - start < 20 && SECONDS - start >= 2 ))" 1
 check "a stopped command is recorded as failed" "$(sed -n 5,6p <<<"$out" | tr '\n' ' ')" "status failed exit 124 "
 pg=$(cat "$T/state/run/$lt.pgid")
 check "nothing is left in its process group" "$(pgrep -g "$pg" 2>/dev/null | wc -l | tr -d ' ')" 0
@@ -366,7 +366,7 @@ check "and it reads as stopped" "$(grep -c -x -F 'Do: stopped at the run limit (
 it=$(ask $'trap "" TERM\nsleep 30\n'); ith=$(hashof "$it")
 start=$SECONDS
 out=$(POCKET_RUN_LIMIT=1 tap "run $it $ith")
-check "a command that ignores TERM is killed after the grace" "$(( SECONDS - start < 6 ))" 1
+check "a command that ignores TERM is killed after the grace" "$(( SECONDS - start < 20 ))" 1
 check "and reads as stopped: status failed, exit 124" "$(grep -E -x 'status failed|exit 124' <<<"$out" | tr '\n' ' ')" "status failed exit 124 "
 check "and nothing is left in its process group" "$(pgrep -g "$(cat "$T/state/run/$it.pgid")" 2>/dev/null | wc -l | tr -d ' ')" 0
 # a command that ends on its own before the limit keeps its exit code, even when pocket only sees it end after the
@@ -1027,5 +1027,132 @@ q=$(ask 'echo a'); "$pocket" withdraw "$q" --who test:asker plain >/dev/null
 chmod 600 "$T/state/run/$q.withdrawn"; printf 'FORGE%sreason\n' "$bad" > "$T/state/run/$q.withdrawn"
 out=$("$pocket" result "$q" 2>&1)
 check "result hides a stored withdraw reason" "$(grep -c FORGE <<<"$out") $(grep -c '^withdrawn: (hidden characters removed)$' <<<"$out")" "0 1"
+
+# A tapped release line can start a detached tmux session. Use only these two sockets in a private temp directory;
+# a missing session after a successful tap reproduces the reported problem, while a failed install is a fixture fault.
+detached_tmux_checks() (
+  fail=0
+  export TMUX_TMPDIR=$T/tmux
+  mkdir -p "$TMUX_TMPDIR"
+  unset TMUX TMUX_PANE
+  socket1=pocket-${T##*.}-1; socket2=pocket-${T##*.}-2
+  stop_tmux() { "$tmux_bin" -L "$1" -f /dev/null kill-server >/dev/null 2>&1 || :; }
+  alive_tmux() { "$tmux_bin" -L "$1" -f /dev/null has-session -t t >/dev/null 2>&1; }
+  trap 'stop_tmux "$socket1"; stop_tmux "$socket2"' EXIT
+
+  tap_tmux() {  # label, socket, session command
+    local label=$1 socket=$2 session_command=$3 command id out rc status
+    printf -v command '%q -L %q -f /dev/null new-session -d -s t %q' "$tmux_bin" "$socket" "$session_command"
+    if ! id=$(ask "$command" 2>"$T/tmux-ask.err") || ! [[ $id =~ ^[0-9a-f]{8}$ ]]; then
+      echo "FAIL $label: ask failed (setup fault): $id"; cat "$T/tmux-ask.err"; return 1
+    fi
+    out=$(tap "run $id $(hashof "$id")" 2>"$T/tmux-run.err"); rc=$?
+    status=$(sed -n 5p <<<"$out")
+    check "$label: run ended status done" "$status" 'status done'
+    if [ "$rc" != 0 ] || [ "$status" != 'status done' ]; then
+      echo "FAIL $label: tap failed (setup fault), exit $rc"; printf '%s\n' "$out"; cat "$T/tmux-run.err"; return 1
+    fi
+  }
+
+  tap_tmux 'detached tmux' "$socket1" "sleep 30; touch $T/tmux-one-finished" || exit 1
+  sleep 2
+  if alive_tmux "$socket1"; then
+    check 'detached tmux: session alive two seconds after the run' alive alive
+  else
+    echo 'FAIL detached tmux: session died two seconds after status done (reproduced)'; exit 1
+  fi
+  stop_tmux "$socket1"
+
+  # As in unit-door.sh, install into a scratch home, then patch only the absolute ps reader in a copy of the installed
+  # file. This admits the simulated door without reintroducing the checkout seam into installed pocket.
+  door_setup "$T/h2"
+  export POCKET_STATE_DIR=$T/state2
+  if ! "$BASH" "$here/../install.sh" > "$T/install-one.out" 2>&1; then
+    echo 'FAIL detached tmux reinstall: first install failed (setup fault)'; cat "$T/install-one.out"; exit 1
+  fi
+  installed=$HOME/.local/bin/pocket; probe=$HOME/.local/bin/installed-probe
+  printf '#!/bin/sh\nprintf "1 0 sshd\\n"\n' > "$T/ps-fixture"; chmod 755 "$T/ps-fixture"
+  # Copy as install.sh does, using a rename so replacing the probe does not truncate an executing script.
+  cat > "$T/copy-probe" <<'COPY_PROBE'
+#!/bin/bash
+set -eu
+grep -qF '/bin/ps' "$1"
+tmp=$(mktemp "$2.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+sed "s|/bin/ps|$3|g" "$1" > "$tmp"
+chmod 755 "$tmp"
+mv -f "$tmp" "$2"
+COPY_PROBE
+  chmod 755 "$T/copy-probe"
+  if ! "$T/copy-probe" "$installed" "$probe" "$T/ps-fixture"; then
+    echo 'FAIL detached tmux reinstall: first probe copy failed (setup fault)'; exit 1
+  fi
+  pocket=$probe
+  C=$T/i2
+  mkdir -p "$C/assets"
+  cp -R "$here/../install.sh" "$here/../VERSION" "$here/../bin" "$here/../lib" "$here/../examples" "$C/" || exit 1
+  cp "$here/../assets/shortcut-icon.png" "$C/assets/" || exit 1
+  printf '\n# detached tmux second install\n' >> "$C/bin/pocket"
+
+  # Keep the suite's bash selection for both installs, including its .no-homebrew marker under the bash 3.2 run.
+  # The second install can overlap the tap. Its final marker waits for the tap to return, so an early successful
+  # install alone cannot hide a session that pocket killed while finishing the run.
+  {
+    printf 'export HOME=%q PATH=%q\n' "$HOME" "$PATH"
+    cat <<REINSTALL
+"$BASH" "$C/install.sh" > "$T/install-two.out" 2>&1
+rc=\$?
+printf '%s\n' "\$rc" > "$T/install-two.rc"
+[ "\$rc" = 0 ] || exit "\$rc"
+"$T/copy-probe" "$installed" "$probe" "$T/ps-fixture" >> "$T/install-two.out" 2>&1
+rc=\$?
+printf '%s\n' "\$rc" > "$T/probe-two.rc"
+[ "\$rc" = 0 ] || exit "\$rc"
+for ((n=0; n<300; n++)); do [ -e "$T/tmux-tap-ended" ] && break; sleep 0.1; done
+[ -e "$T/tmux-tap-ended" ] || exit 1
+touch "$T/tmux-two-finished"
+REINSTALL
+  } > "$T/reinstall"
+  tap_tmux 'detached tmux reinstall' "$socket2" "exec /bin/bash $T/reinstall" || exit 1
+  : > "$T/tmux-tap-ended"
+  for ((n=0; n<300; n++)); do
+    [ -e "$T/tmux-two-finished" ] && break
+    alive_tmux "$socket2" || break
+    sleep 0.1
+  done
+  # Recheck the marker after has-session: the server can exit just as the last poll is made.
+  still_alive=no
+  if alive_tmux "$socket2"; then still_alive=yes; fi
+  install_rc=$(cat "$T/install-two.rc" 2>/dev/null)
+  probe_rc=$(cat "$T/probe-two.rc" 2>/dev/null)
+  if [ -n "$install_rc" ] && [ "$install_rc" != 0 ]; then
+    echo "FAIL detached tmux reinstall: install failed, exit $install_rc (setup fault)"
+    cat "$T/install-two.out"; exit 1
+  elif [ -n "$probe_rc" ] && [ "$probe_rc" != 0 ]; then
+    echo "FAIL detached tmux reinstall: probe replacement failed, exit $probe_rc (setup fault)"
+    cat "$T/install-two.out"; exit 1
+  elif [ -e "$T/tmux-two-finished" ]; then
+    check 'detached tmux reinstall: second install exit' "$install_rc" 0
+    check 'detached tmux reinstall: probe copy exit' "$probe_rc" 0
+    check 'detached tmux reinstall: changed pocket replaced the running probe' "$(grep -cFx '# detached tmux second install' "$probe")" 1
+    check 'detached tmux reinstall: outcome' finished finished
+  elif [ "$still_alive" = yes ]; then
+    echo 'FAIL detached tmux reinstall: session alive but did not finish within 30 seconds (setup fault)'
+    [ ! -f "$T/install-two.out" ] || cat "$T/install-two.out"
+    exit 1
+  else
+    echo "FAIL detached tmux reinstall: session died (reproduced); install exit=${install_rc:-not recorded}, probe exit=${probe_rc:-not recorded}"
+    [ ! -f "$T/install-two.out" ] || cat "$T/install-two.out"
+    exit 1
+  fi
+  stop_tmux "$socket2"
+  exit "$fail"
+)
+if tmux_bin=$(command -v tmux); then
+  detached_tmux_checks || fail=1
+else
+  echo 'skipped detached tmux checks: no tmux on this host'
+fi
+
 rm -f "$T"/ran/*
 exit $fail

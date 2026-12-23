@@ -44,6 +44,35 @@ has .github/ISSUE_TEMPLATE/config.yml 'blank_issues_enabled: false' "blank issue
 has .github/ISSUE_TEMPLATE/config.yml "https://github.com/$repo/security/advisories/new" "the contact link goes to the advisories"
 eco=$(sed -n 's/^[[:space:]]*-\{0,1\}[[:space:]]*package-ecosystem:[[:space:]]*//p' .github/dependabot.yml 2>/dev/null)
 if [ "$eco" = github-actions ]; then ok "dependabot watches Actions only"; else bad "dependabot's ecosystems: $eco"; fi
+# Read the group pattern and cooldown only inside the github-actions entry and their own nested keys.
+settings=$(awk '
+  /^  - package-ecosystem:/ { actions = ($0 ~ /: github-actions[[:space:]]*$/); groups = cooldown = member = patterns = 0 }
+  actions && /^    [^[:space:]]/ {
+    groups = ($0 ~ /^    groups:[[:space:]]*$/)
+    cooldown = ($0 ~ /^    cooldown:[[:space:]]*$/)
+    member = patterns = 0
+  }
+  groups && /^      [^[:space:]]/ { member = ($0 ~ /:[[:space:]]*$/); patterns = 0 }
+  member && /^        [^[:space:]]/ { patterns = ($0 ~ /^        patterns:[[:space:]]*$/) }
+  patterns && /^          - / {
+    value = $0; sub(/^          - /, "", value); sub(/[[:space:]]*$/, "", value)
+    if (value == "github/codeql-action/*" || value == "\"github/codeql-action/*\"" || value == "\047github/codeql-action/*\047") grouped = 1
+  }
+  cooldown && /^      default-days: 7[[:space:]]*$/ { seven = 1 }
+  END { if (grouped) print "group"; if (seven) print "cooldown" }
+' .github/dependabot.yml)
+if grep -qxF group <<< "$settings"; then ok "dependabot groups github/codeql-action/* under github-actions"; else bad "dependabot has no CodeQL group under github-actions"; fi
+if grep -qxF cooldown <<< "$settings"; then ok "dependabot Actions cooldown is 7 days"; else bad "dependabot Actions cooldown is not 7 days"; fi
+
+# Init and analyze must always advance together, including the version comments. Keep this check valid for later bumps.
+codeql_pin() {
+  sed -n -E "s|^[[:space:]]*- uses: github/codeql-action/$1@([0-9a-f]{40})[[:space:]]+# (v[0-9]+\.[0-9]+\.[0-9]+)[[:space:]]*$|\1 \2|p" .github/workflows/codeql.yml
+}
+init=$(codeql_pin init); analyze=$(codeql_pin analyze)
+pin_format='^[0-9a-f]{40} v[0-9]+\.[0-9]+\.[0-9]+$'
+if [[ $init =~ $pin_format ]] && [ "$init" = "$analyze" ]; then
+  ok "CodeQL init and analyze have the same commit and version comment"
+else bad "CodeQL pins differ or are missing: init='$init', analyze='$analyze'"; fi
 
 echo "== the review rules"
 n=$(cat REVIEW.md 2>/dev/null | wc -l | tr -d ' ')

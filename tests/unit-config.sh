@@ -180,8 +180,25 @@ check "nor override the user's own file" "$(conf 'tell_command=/opt/t.sh\n'; loa
 check "the real lookup finds the account's own home" "$(env -i PATH="$PATH" bash -c '. "$1"; _pocket_account_home' _ "$real_lib")" "$(eval "printf '%s' ~$(id -un)")"
 # shellcheck disable=SC2016 # the script text is for the inner bash
 check "HOME does not change it" "$(env -i HOME=/nonexistent PATH="$PATH" bash -c '. "$1"; _pocket_account_home' _ "$real_lib")" "$(eval "printf '%s' ~$(id -un)")"
-# shellcheck disable=SC2016 # the script text is for the inner bash
-check "a tell_command in the folder HOME names is not read" "$(conf 'run_limit=77\ntell_command=/opt/home-only.sh\n'; env -i HOME="$H" PATH="$PATH" bash -c 'set -u; . "$1"; pocket_config_load || exit 9; printf "%s %s" "$cfg_run_limit" "$cfg_tell_command"' _ "$real_lib" 2>/dev/null | sed 's/ $//')" "77"
+home_tell_check() {  # check name, config library
+  # shellcheck disable=SC2016 # the script text is for the inner bash
+  check "$1" "$(env -i HOME="$H" PATH="$PATH" bash -c '
+    set -u; . "$1"; pocket_config_load || exit 9
+    printf "%s " "$cfg_run_limit"
+    if [ "$cfg_tell_command" = /opt/home-only.sh ]; then printf read; else printf ignored; fi' _ "$2" 2>/dev/null)" '77 ignored'
+}
+conf 'run_limit=77\ntell_command=/opt/home-only.sh\n'
+home_tell_check "a tell_command in the folder HOME names is not read" "$real_lib"
+# Run the same check on a scratch account that has its own tell_command, even on a host without one.
+account_home=$T/account-home
+mkdir -p "$account_home/.config/pocket"
+printf 'tell_command=/opt/account.sh\n' > "$account_home/.config/pocket/config"
+chmod 600 "$account_home/.config/pocket/config"
+account_lib=$T/account-config.sh
+cp "$real_lib" "$account_lib"
+printf '_pocket_account_home() { printf %%s "%s"; }\n' "$account_home" >> "$account_lib"
+check "scratch account has its own tell_command" "$(lib=$account_lib load -- tell_command)" /opt/account.sh
+home_tell_check "a tell_command under HOME is ignored when the account sets its own" "$account_lib"
 # a program named id on PATH picks no other account
 mkdir -p "$T/fakebin"; printf '#!/bin/sh\necho -\n' > "$T/fakebin/id"; chmod +x "$T/fakebin/id"
 # shellcheck disable=SC2016 # a script's own text

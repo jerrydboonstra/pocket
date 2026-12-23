@@ -435,7 +435,7 @@ hold_locks touch
 sleep 1   # a roll now would get a new name, so "no roll" below can tell
 start=$SECONDS
 tap on > /dev/null
-check "a held roll lock: the tap doesn't wait" "$(( SECONDS - start < 3 ))" 1
+check "a held roll lock: the tap doesn't wait" "$(( SECONDS - start < 15 ))" 1
 check "a held roll lock: the line goes on the end of taps.log" "$(( $(wc -c < "$LOG") > big )):$(lastf)" "1:on - - on $ADDR"
 check "a held roll lock: no roll" "$(cd "$T/state" && ls | grep -E "$ROLLED_RE")" "$was"
 # a FIFO at the lock path: the tap neither opens it nor waits

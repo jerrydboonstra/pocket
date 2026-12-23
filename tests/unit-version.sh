@@ -10,7 +10,7 @@ fail=0
 check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got '$2', want '$3'"; fail=1; fi; }
 
 # a copy of what install.sh needs, with a VERSION of its own, so the answer can only come from that file
-C=$T/copy; mkdir -p "$C"; cp -R "$root/install.sh" "$root/bin" "$root/lib" "$root/assets" "$C/"
+C=$T/copy; mkdir -p "$C"; cp -R "$root/install.sh" "$root/bin" "$root/lib" "$root/assets" "$root/examples" "$C/"
 echo 9.8.7 > "$C/VERSION"
 H=$T/home; mkdir -p "$H"
 clean() { env -i HOME="$H" PATH="$PATH" "$@"; }

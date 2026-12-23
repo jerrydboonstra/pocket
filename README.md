@@ -6,7 +6,7 @@
 
 Run a terminal command on your own computer by approving it from your iPhone or iPad.
 
-A script or an agent queues a command with `pocket ask`. You read the ask on the device and tap Go or Skip. The device reaches the computer over ssh, with a key that can only run pocket's own verbs.
+A script or an agent queues a command with `pocket ask`. You read the ask on the device and tap Go or Skip, and the session can wait for the result. The device reaches the computer over ssh, with a key that can only run pocket's own verbs.
 
 **Your phone approves; it can never send a command. [Why it's safe ↓](#why-its-safe)**
 
@@ -68,7 +68,7 @@ The shortcut first, then an ask from notification to result, on an iPhone.
 
 **Who the tap guards against:** agents limited to exact `pocket ask` and `pocket result` calls. Only your tap runs queued commands.
 
-**Who it doesn't:** an agent with your shell, another ssh login as the same user, or agents started over ssh (such as `claude -p`). Local calls still trust their library path, settings and `HOME`.
+**Who it doesn't:** an agent with your shell, another ssh login as the same user, or agents started over ssh (such as `claude -p`). Local calls still trust their settings and `HOME`.
 
 **Know the limits.**
 
@@ -99,7 +99,7 @@ git checkout --detach "$release" &&
 make install
 ```
 
-Without make, replace `make install` with `./install.sh` in the block. `make install FORCE=1` replaces a foreign `phone`. Add `~/.local/bin` to `PATH` before running `pocket`.
+Without make, use `./install.sh` in its place. `make install FORCE=1` replaces a foreign `phone`. Add `~/.local/bin` to `PATH` before running `pocket`.
 
 1. **Make the shortcut:** `mkdir -p ~/.config/pocket`, list computers in `~/.config/pocket/hosts`. On a Mac, run `pocket shortcut make`, then AirDrop it.
 2. **Add the key:** Share Public Key in its SSH action, send it to each computer, `pocket key add` it.
