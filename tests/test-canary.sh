@@ -13,8 +13,11 @@ T=$(mktemp -d /tmp/pocket.XXXXXX); trap 'rm -rf "$T"' EXIT
 door_setup "$T/home"
 fail=0
 check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got '$2', want '$3'"; fail=1; fi; }
-# held <canary> <file or folder>...: how many lines of them hold it; the line itself is never printed
-held() { local c=$1; shift; grep -r -a -F -e "$c" -- "$@" 2>/dev/null | wc -l | tr -d ' '; }
+# held <canary> <file or folder>...: how many lines of them hold it; the line itself is never printed. It reads regular
+# files only, hidden ones included, so a named pipe left in a folder cannot block it; a missing path counts 0, quietly.
+held() { local c=$1; shift; find "$@" -type f -exec grep -a -F -e "$c" {} + 2>/dev/null | wc -l | tr -d ' '; }
+# queue_holders <canary> <queue folder>: the names, relative to the queue, of the regular files holding it
+queue_holders() { local c=$1; (cd "$2" && find . -type f -exec grep -l -a -F -e "$c" {} + 2>/dev/null | tr '\n' ' '); }
 some() { if [ -s "$1" ]; then echo some; else echo none; fi; }
 export POCKET_LIB=$here/../lib POCKET_CONFIG=$T/no-config POCKET_DENY=$T/no-deny
 unset PHONE_NOTIFY
@@ -29,11 +32,96 @@ STUB
 chmod +x "$T/ssh"
 export POCKET_NOTIFY_SSH=$T/ssh
 mkdir -p "$T/wrap"
-for tool in awk cat chmod cut date dirname find grep head id ln mkdir mkfifo mktemp mv od pkill rm sed sha256sum shasum sleep tail tr uname wc; do
-  real=$(command -v "$tool") || continue
+wrap_tool() {
+  local tool=$1 real strip=
+  real=$(command -v "$tool") || return 0
+  # The rm wrapper takes its own folder off PATH, every copy and in order, just before it runs the rm it found. An rm
+  # check ahead of it (Claude's, in a session) looks for the next rm on PATH and must not find this wrapper again. Shell
+  # builtins only, so no wrapped tool adds a line to $SEEN/tools.
+  # shellcheck disable=SC2016 # the single quotes keep the text for the wrapper file
+  if [ "$tool" = rm ]; then strip="w='$T/wrap'; p=:\$PATH:; "'while case $p in *":$w:"*) :;; *) false;; esac; do p=${p%%":$w:"*}:${p#*":$w:"}; done; p=${p#:}; PATH=${p%:}; export PATH; '; fi
   # shellcheck disable=SC2016 # the single quotes keep $* and $SEEN for the file written
-  printf '#!/bin/sh\n{ printf "argv %%s %%s\\n" %s "$*"; %s; } >> "$SEEN/tools"\nexec %s "$@"\n' "$tool" "$(command -v env)" "$real" > "$T/wrap/$tool"
+  printf '#!/bin/sh\n{ printf "argv %%s %%s\\n" %s "$*"; %s; } >> "$SEEN/tools"\n%sexec %s "$@"\n' "$tool" "$(command -v env)" "$strip" "$real" > "$T/wrap/$tool"
   chmod +x "$T/wrap/$tool"
+}
+
+# Reproduce an rm check that searches PATH again. Count only the one delete through the test's own wrapper, with the
+# wrapper's folder first on PATH, not on it, twice, and in the middle.
+mkdir -p "$T/rm-check"
+cat > "$T/rm-check/rm" <<'RM_CHECK'
+#!/bin/sh
+printf 'called\n' >> "$SEEN/rm-check"
+round=$(( ${RM_CHECK_ROUND:-0} + 1 ))
+if [ "$round" -ge 20 ]; then echo 'stand-in rm check gave up after 20 rounds' >&2; exit 1; fi
+export RM_CHECK_ROUND=$round
+IFS=:
+set -f
+for dir in $PATH; do
+  next=${dir:-.}/rm
+  [ "$next" != "$0" ] && [ -f "$next" ] && [ -x "$next" ] || continue
+  exec "$next" "$@"
+done
+exit 1
+RM_CHECK
+chmod +x "$T/rm-check/rm"
+# Leave the caller's real rm check on PATH. A final /bin gives that check a successor even if it occurs twice.
+probe_path=$T/rm-check:$PATH:/bin
+PATH=$probe_path wrap_tool rm
+rm_probe() {
+  local name=$1 path=$2 d=$T/rm-probe-$1
+  mkdir -p "$d"; : > "$d/victim"
+  PATH=$path SEEN=$d "$T/wrap/rm" -f "$d/victim" > "$d/out" 2>&1
+  check "rm check, wrapper $name: the wrapped delete succeeds" "$?" 0
+  check "rm check, wrapper $name: the stand-in was called" "$(some "$d/rm-check")" some
+  check "rm check, wrapper $name: the wrapper was entered once for this delete" "$(grep -c '^argv rm ' "$d/tools")" 1
+  check "rm check, wrapper $name: the requested file is gone" "$([ ! -e "$d/victim" ] && echo gone)" gone
+}
+rm_probe first "$T/wrap:$probe_path"
+rm_probe absent "$probe_path"
+rm_probe twice "$T/wrap:$probe_path:$T/wrap"
+rm_probe middle "$T/rm-check:$T/wrap:$PATH:/bin"
+
+# Both actual search helpers must ignore a FIFO while finding the regular files, including a dotfile. Run each in its
+# own process group so a blocked grep and its pipeline are stopped at five seconds on both macOS and Linux.
+mkdir -p "$T/search-probe"
+probe_canary=CANARY-search-probe
+printf '%s\n' "$probe_canary" > "$T/search-probe/visible"
+printf '%s\n' "$probe_canary" > "$T/search-probe/.hidden"
+mkfifo "$T/search-probe/pipe"
+declare -f held queue_holders > "$T/search-functions"
+bounded_search() {
+  python3 -I - "$BASH" "$T/search-functions" "$@" <<'PY'
+import os
+import signal
+import subprocess
+import sys
+
+bash, functions, helper, *args = sys.argv[1:]
+child = subprocess.Popen([bash, '-c', '. "$1"; shift; "$@"', '_', functions, helper, *args],
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+try:
+    out, err = child.communicate(timeout=5)
+except subprocess.TimeoutExpired:
+    try:
+        os.killpg(child.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    child.communicate()
+    print('timed out after 5 seconds')
+    sys.exit(1)
+if child.returncode:
+    print(f'exit {child.returncode}: {err.strip()}')
+    sys.exit(1)
+print(' '.join(sorted(out.split())) if helper == 'queue_holders' else out.strip())
+PY
+}
+check "held: FIFO ignored, both regular files counted within 5 seconds" "$(bounded_search held "$probe_canary" "$T/search-probe")" 2
+check "queue search: FIFO ignored, both regular file names found within 5 seconds" "$(bounded_search queue_holders "$probe_canary" "$T/search-probe")" './.hidden ./visible'
+
+# From here on every delete meets the stand-in rm check first, on every host, as it meets Claude's check in a session.
+export PATH=$T/rm-check:$PATH
+for tool in awk cat chmod cut date dirname find grep head id ln mkdir mkfifo mktemp mv od pkill rm sed sha256sum shasum sleep tail tr uname wc; do
+  wrap_tool "$tool"
 done
 # a fresh queue and a fresh record of what left pocket
 fresh() { export SEEN=$T/$1/seen POCKET_STATE_DIR=$T/$1/state; mkdir -p "$SEEN" "$POCKET_STATE_DIR"; : > "$SEEN/out"; }
@@ -54,6 +142,8 @@ hash=$(tap "hash $id" 2>>"$SEEN/out")
 tap "run $id $hash" >>"$SEEN/out" 2>&1
 local_ result "$id" >>"$SEEN/out" 2>&1
 check "the run happened (the child's environment was recorded)" "$(some "$T/queued/child.env")" some
+check "rm check: the stand-in was called during the run" "$(some "$SEEN/rm-check")" some
+check "no work folder or temporary file is left in the run folder" "$(find "$POCKET_STATE_DIR/run" \( -name "$id.work.*" -o -name 'tmp.*' \) | wc -l | tr -d ' ')" 0
 check "the notification was sent" "$(some "$SEEN/sent.argv") $(some "$SEEN/sent.stdin")" "some some"
 check "tools were recorded" "$([ "$(grep -c '^argv ' "$SEEN/tools")" -gt 20 ] && echo some)" some
 check "notification text: no canary" "$(held $C "$SEEN/sent.stdin")" 0
@@ -63,7 +153,7 @@ check "arguments and environment of every other tool pocket started: no canary" 
 check "the run's child environment: no canary" "$(held $C "$T/queued/child.env")" 0
 check "pocket's own process arguments during the run: no canary" "$(some "$T/queued/parent.argv") $(held $C "$T/queued/parent.argv")" "some 0"
 check "stderr of ask, the run's report and result: no canary" "$(held $C "$SEEN/out")" 0
-check "in the queue, only the command's own file holds it" "$(cd "$POCKET_STATE_DIR" && grep -r -l -a -F $C . | tr '\n' ' ')" "./run/$id.cmd "
+check "in the queue, only the command's own file holds it" "$(queue_holders "$C" "$POCKET_STATE_DIR")" "./run/$id.cmd "
 
 # 2: a secret a command prints: neither the run's report, the kept output nor result holds it
 fresh printed

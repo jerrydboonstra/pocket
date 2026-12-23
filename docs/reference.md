@@ -67,10 +67,13 @@ If pocket was cut short and the run's start plus its run limit and grace period 
 
 **Being told the result.** `pocket ask --when-done <session>` tells a session, once, when the entry has finished, so the session that asked needn't poll. The value is a session name (letters, digits and `. _ : @ -`, at most 80, starting with a letter or digit), such as `mac:planner-n12`. Pocket writes the message itself, from the entry's own record: `pocket <id> (<item>): <ending>, exit <code>`. `<ending>` is `done`, `failed`, `skipped`, `withdrawn`, `superseded`, `refused`, `expired` or `cut-short`; `unknown` for a status pocket doesn't know. Nothing the asker writes reaches the message but the session name and the item, which `ask` has checked.
 
-- **How it is delivered is your setting, not the asker's.** With `tell_command` set in your account's `~/.config/pocket/config` (an absolute path, below), pocket runs it as `<tell_command> <session> <message>` with no input, in your account's home, with `HOME` set to it and your account's `PATH` (the usual run path, with that home's `.local/bin` last), and these variables:
+- **How it is delivered is your setting, not the asker's.** With `tell_command` set in your account's `~/.config/pocket/config` (an absolute path, below), pocket runs it as `<tell_command> <session> <message>` with no input, in your account's home, with `HOME` set to it and your account's `PATH` (the usual run path, with that home's `.local/bin` last). Pocket passes only `HOME`, `PATH` and the variables below. A tell program that needs another variable, such as `SSH_AUTH_SOCK`, must set it itself.
 
 | Variable | What it holds |
 |---|---|
+| `USER`, `LOGNAME` | the account's own name from the user database |
+| `LC_ALL` | the locale from the shell that ran `pocket ask` (or the later `ask` or `result` for a catch-up), when set |
+| `TMPDIR` | the temporary folder from that same shell, when set |
 | `POCKET_ID` | the entry's id |
 | `POCKET_EXIT` | the exit code `result --wait` would end with |
 | `POCKET_ENDING` | the ending word above |
@@ -81,11 +84,11 @@ If pocket cannot find the account's home, it leaves the tell for a later catch-u
 
 - **With no `tell_command`** (the default), pocket appends `<UTC time> <session> <message>` to `tells.log` in `state_dir`, readable only by you, and runs nothing. Whatever reads the file takes it from there.
 - **Nothing the asker supplies runs.** The flag takes a name, never a command. No tap is needed to tell a session: the message is fixed, and what delivers it is yours.
-- **What `ask` refuses:** a value that is not a session name (empty, a space, a quote, `;`, `$`, a newline or any control or hidden character, over 80 characters), and `--handoff` (pocket never learns how a handoff went). Each exits 2 and queues nothing. The door has no `ask`. The name is checked again when the entry ends; one that fails the check, or a record left by an older pocket, is not told: `result` says `gave up`, and the log says why.
+- **What `ask` refuses:** a value that is not a session name (empty, a space, a quote, `;`, `$`, a newline or any control or hidden character, over 80 characters), and `--handoff` (pocket never learns how a handoff went). Each exits 2 and queues nothing. The door has no `ask`. The name is checked again when the entry ends; one that fails the check, or a record left by an older pocket, is not told: `result` says `when-done: gave up: <reason>`.
 - **Limits:** a `tell_command` is stopped after 60 seconds, and its redacted output is kept in `<id>.whendone.log` in the run folder. Past 64 KB the log is cut and ends with `[output cut at 64 KB]`.
 - **With `--replaces`:** the new entry carries only its own `--when-done`. The replaced entry's session is told `superseded`.
-- **In `result`:** an entry with the flag gets one more line: `when-done: not run yet`, `running`, `ran, exit N` or `stopped after N s` (a `tell_command`), `written to tells.log` or `could not write tells.log` (no `tell_command`), `gave up` or `no result recorded`. A failing `tell_command` changes nothing else about the entry. The phone's reports don't show the line.
-- **After a reboot:** the process waiting for the end is gone. The next `pocket ask` or `pocket result` (with or without `--wait`) from a shell tells the session if the entry has finished and was queued less than 4 hours, the run limit and a day ago (about 28 hours by default). A `pocket result <id> --wait` running when the entry finishes also starts the tell and returns without waiting for it. If you never run `pocket` again, it never does. Apart from `HOME`, `PATH` and the variables above, a `tell_command` then gets that shell's environment.
+- **In `result`:** an entry with the flag gets one more line: `when-done: not run yet`, `running`, `ran, exit N` or `stopped after N s` (a `tell_command`), `written to tells.log` or `could not write tells.log` (no `tell_command`), `gave up: <reason>` (a bad record), `gave up` (the waiter reached its deadline or an older claim has no reason) or `no result recorded`. A failing `tell_command` changes nothing else about the entry. The phone's reports don't show the line.
+- **After a reboot:** the process waiting for the end is gone. The next `pocket ask` or `pocket result` (with or without `--wait`) from a shell tells the session if the entry has finished and was queued less than 4 hours, the run limit and a day ago (about 28 hours by default). A `pocket result <id> --wait` running when the entry finishes also starts the tell and returns without waiting for it. If you never run `pocket` again, it never does.
 - **Gave up:** if the entry never reads as finished, pocket stops waiting 4 hours, the run limit and a minute after it was queued, and nothing tells the session later.
 - **A known race:** a tap that starts the run just as the entry expires can tell the session `expired` while the run goes on.
 
@@ -173,7 +176,7 @@ end run
 APPLESCRIPT
 ```
 
-Send a status message to a Cat Herder session with [tell-meow](../examples/tell-meow). Follow the [setup instructions](../examples/README.md).
+Send a status message to a Cat Herder session with [tell-meow](../examples/tell-meow). The installer copies it to `~/.local/share/pocket/tell-meow`, ready to enable with `./install.sh --tell-meow <queue folder>`. To turn it off, delete the `tell_command` line in `~/.config/pocket/config`. Follow the [setup instructions](../examples/README.md).
 
 ## Config
 

@@ -31,11 +31,11 @@ Put `~/.local/bin` on your `PATH` before the first plain `pocket` command: run `
 
 **The installer keeps its files in your home folder.**
 
-- **Files:** It puts `pocket` in `~/.local/bin` and its library in `~/.local/share/pocket`.
+- **Files:** It puts `pocket` in `~/.local/bin` and its library in `~/.local/share/pocket`. It also copies `tell-meow` there for optional [delivery to Cat Herder sessions](../examples/README.md).
 - **Older name:** It also writes `~/.local/bin/phone`, a two-line wrapper that runs `pocket`, so calls to the older command name still reach `pocket`. Older ssh key lines must be updated with `pocket key add` before phone approvals work.
 - **Replacement:** It will not replace a `phone` it did not write unless you run `make install FORCE=1` (or `./install.sh --force`). Running it again is safe.
 
-**Then name your computers.** Make the folder first with `mkdir -p ~/.config/pocket`: install does not create it. List each computer the device will reach in `~/.config/pocket/hosts`, one line each ([Your phone](phone.md#1-name-your-computers) has the format).
+**Then name your computers.** Make the folder first with `mkdir -p ~/.config/pocket` if it is missing. A plain install does not create it. The `--tell-meow` option is the only installer option that writes to `~/.config/pocket`. List each computer the device will reach in `~/.config/pocket/hosts`, one line each ([Your phone](phone.md#1-name-your-computers) has the format).
 
 **Then make the shortcut. Pocket builds it for you.** A shortcut like this is normally built by hand in the Shortcuts app, one action at a time.
 
@@ -75,7 +75,7 @@ make install &&
 
 The last command prints the version now installed, such as `pocket 1.0.0`. Without make, replace `make install` with `./install.sh` in the block.
 
-- **What stays:** your settings in `~/.config/pocket`, the device keys in `~/.ssh/authorized_keys`, and your queue in `~/.local/state/pocket`: the installer writes none of them.
+- **What stays:** your device keys in `~/.ssh/authorized_keys` and your queue in `~/.local/state/pocket` stay as they are. A plain install also leaves your settings in `~/.config/pocket` alone. The `--tell-meow` option is the only installer option that writes there.
 - **Each computer:** do the same on every computer in your hosts file, and on your notify host if you have one.
 - **Key lines:** After upgrading pocket, run `key add` again for each device on each computer to update its older key line to `pocket --door`, keeping options such as `from=` and `expiry-time=`. A line written by 0.2.2 or older is refused until you do: the device says the key line needs updating.
 - **Waiting commands:** 1.0.0 checks each waiting command against a fingerprint that earlier versions never wrote, so any command still waiting when you upgrade, or a hand-off already copied, is refused as queued by an older pocket. Ask the session to send it again.
@@ -148,4 +148,4 @@ If the phone cannot reach the computer, follow [If the phone can't connect](phon
 - **The shortcut:** on each device, delete the `Pocket` shortcut in the Shortcuts app, and `Attach` if you made it.
 - **The Claude Code plugin:** if you installed it, run `claude plugin uninstall pocket@pocket`, and `claude plugin marketplace remove pocket` if you added the marketplace.
 - **Key backups:** each `pocket key add` that adds a new key or updates an older line leaves `~/.ssh/authorized_keys.bak-pocket-<date>-<time>.<suffix>`, a copy of the file as it was. They hold the keys it had, so delete them once you no longer want those.
-- **Your settings and entries:** `~/.config/pocket` holds the config, hosts and deny files, and `~/.local/state/pocket` (your `state_dir`) holds the queue, the tap log and the shortcut it made. Delete them too if you want nothing left.
+- **Your settings and entries:** `~/.config/pocket` holds the config, hosts, deny and `tell-queues` files and any `config.bak.XXXXXX` backups, and `~/.local/state/pocket` (your `state_dir`) holds the queue, the tap log and the shortcut it made. Delete them too if you want nothing left.

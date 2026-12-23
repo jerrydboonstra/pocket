@@ -1829,8 +1829,9 @@ verb_result_wait() {  # id [seconds]
 }
 
 # ---- --when-done: a session to tell once the entry has finished, never on the phone's say ----
-# <id>.whendone (the session name and the run limit at ask), <id>.whendone.fired (`fired` or `gave up`, created once:
-# whoever fails to create it does nothing), <id>.whendone.log (redacted output of the user's tell_command) and
+# <id>.whendone (the session name and the run limit at ask), <id>.whendone.fired (`fired` or `gave up`, with a second
+# line giving the redacted reason for a bad record, created once: whoever fails to create it does nothing),
+# <id>.whendone.log (only the redacted output of the user's tell_command) and
 # <id>.whendone.rc (the exit code, `stopped <seconds>`, or `logged` / `not logged` when tell_command is unset). The only
 # thing the asker supplies is the session name, checked again when it fires. The message is pocket's own.
 when_done_problem() {  # session name; prints the reason and returns 0 when it may not be used
@@ -1841,10 +1842,13 @@ when_done_problem() {  # session name; prints the reason and returns 0 when it m
 # Runs a function on its own: its own process group and no standard or spare descriptor of the caller's, so nothing that
 # reads pocket's output waits for it. PIPE goes back to its default, since ask ignores it.
 detach() {
+  # Save stderr on a descriptor the job closes. A group redirection would save it on a hidden descriptor the job inherits.
+  exec 9>&2 2>/dev/null
   set -m
   ( trap - PIPE; flush_unread; "$@" ) < /dev/null > /dev/null 2>&1 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &
   disown $! 2>/dev/null
   set +m
+  exec 2>&9 9>&-
 }
 mtime_of() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null; }
 # A record pocket can trust to read: a plain file of the user's own, not a link to one.
@@ -1870,8 +1874,23 @@ whendone_give_up() {  # id fallback-created
   fi
   echo "$until"
 }
-# The once: noclobber opens with O_EXCL, as take_lock's plain path does.
-whendone_claim() { ( set -C; printf '%s\n' "$2" > "$RUN_DIR/$1.whendone.fired" ) 2>/dev/null; }   # id word
+# The once: noclobber opens with O_EXCL, as take_lock's plain path does. A bad record's reason is written before the link,
+# so the claim and its reason become visible together.
+whendone_claim() {  # id word [reason]
+  if [ "$#" -eq 2 ]; then
+    ( set -C; printf '%s\n' "$2" > "$RUN_DIR/$1.whendone.fired" ) 2>/dev/null
+    return
+  fi
+  local reason tmp target=$RUN_DIR/$1.whendone.fired rc=1
+  reason=$(printf '%s\n' "$3" | redact)
+  [ -n "$reason" ] || return 1
+  tmp=$(mktemp "$RUN_DIR/tmp.XXXXXX") || return 1
+  # Refuse a directory at the claim name so ln cannot create a file inside it.
+  if ( printf '%s\n%s\n' "$2" "$reason" > "$tmp" ) 2>/dev/null &&
+     [ ! -d "$target" ] && ln "$tmp" "$target" 2>/dev/null; then rc=0; fi
+  rm -f -- "$tmp"
+  return "$rc"
+}
 whendone_waiter() {  # id
   local id=$1 born rc until look
   unset SSH_ORIGINAL_COMMAND SSH_CONNECTION SSH_CLIENT SSH_TTY BASH_ENV
@@ -1910,7 +1929,7 @@ whendone_catch_up() {
 }
 whendone_fire() {  # id status code
   local id=$1 st=$2 code=$3 record=$RUN_DIR/$1.whendone log=$RUN_DIR/$1.whendone.log
-  local session='' limit='' extra='' problem='' ending item msg account_home work pid reader watchdog rc result _
+  local session='' limit='' extra='' problem='' ending item msg account_home account_user work pid reader watchdog rc result _
   if ! whendone_readable "$id"; then
     problem="its record is not a plain file of yours"
   else
@@ -1920,9 +1939,7 @@ whendone_fire() {  # id status code
     else problem=$(when_done_problem "$session") && problem="the session name $problem"; fi
   fi
   if [ -n "$problem" ]; then
-    whendone_claim "$id" 'gave up' || return 0
-    rm -f "$log"
-    ( umask 077; set -C; printf 'pocket: not told: %s\n' "$problem" | redact > "$log" )
+    whendone_claim "$id" 'gave up' "$problem"
     return 0
   fi
   case $st in
@@ -1941,6 +1958,8 @@ whendone_fire() {  # id status code
   # set up before the claim: if this fails, a later catch-up can still tell
   account_home=$(_pocket_account_home) || return 0
   [ -d "$account_home" ] && [ -x "$account_home" ] || return 0
+  account_user=$(/usr/bin/id -un) || return 0
+  [ -n "$account_user" ] || return 0
   work=$(mktemp -d "$RUN_DIR/$id.wd.XXXXXX") || return 0
   mkfifo "$work/pipe" || { rm -rf "$work"; return 0; }
   whendone_claim "$id" fired || { rm -rf "$work"; return 0; }
@@ -1956,10 +1975,11 @@ whendone_fire() {  # id status code
   reader=$!
   ( umask "$CALLER_UMASK"
     cd -- "$account_home" || exit 1
-    # the account's HOME and run PATH, the caller's LC_ALL, none of the door's variables
-    exec /usr/bin/env -u LC_ALL -u SSH_ORIGINAL_COMMAND -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY -u BASH_ENV \
-      ${CALLER_LC_ALL_SET:+"LC_ALL=$CALLER_LC_ALL"} \
+    # The tell gets only the account's identity and run path, the starting shell's LC_ALL and TMPDIR, and the entry's fields.
+    exec /usr/bin/env -i \
+      ${CALLER_LC_ALL_SET:+"LC_ALL=$CALLER_LC_ALL"} ${TMPDIR+"TMPDIR=$TMPDIR"} \
       HOME="$account_home" PATH="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$account_home/.local/bin" \
+      USER="$account_user" LOGNAME="$account_user" \
       POCKET_ID="$id" POCKET_EXIT="$code" POCKET_ENDING="$ending" POCKET_ITEM="$item" POCKET_SESSION="$session" \
       "$cfg_tell_command" "$session" "$msg" ) < /dev/null > "$work/pipe" 2>&1 &
   pid=$!
@@ -1998,7 +2018,7 @@ tells_log_append() {  # text
 }
 # The one line `result` adds for an entry with --when-done.
 whendone_line() {  # id
-  local rc='' word='' since
+  local rc='' word='' reason='' since
   [ -e "$RUN_DIR/$1.whendone" ] || [ -L "$RUN_DIR/$1.whendone" ] || return 0
   ! [ -f "$RUN_DIR/$1.whendone.rc" ] || rc=$(cat "$RUN_DIR/$1.whendone.rc")
   if [[ $rc =~ ^stopped\ ([0-9]{1,9})$ ]]; then echo "when-done: stopped after ${BASH_REMATCH[1]} s"
@@ -2007,9 +2027,9 @@ whendone_line() {  # id
   elif [[ $rc =~ ^[0-9]{1,3}$ ]]; then echo "when-done: ran, exit $rc"
   elif [ ! -e "$RUN_DIR/$1.whendone.fired" ]; then echo "when-done: not run yet"
   else
-    word=$(cat "$RUN_DIR/$1.whendone.fired" 2>/dev/null)
+    { IFS= read -r word; IFS= read -r reason; } 2>/dev/null < "$RUN_DIR/$1.whendone.fired"
     since=$(mtime_of "$RUN_DIR/$1.whendone.fired")
-    if [ "$word" = 'gave up' ]; then echo "when-done: gave up"
+    if [ "$word" = 'gave up' ]; then printf '%s\n' "when-done: gave up${reason:+: $reason}"
     elif [[ $since =~ ^[0-9]+$ ]] && [ $(( $(date +%s) - since )) -lt $(( WD_LIMIT + GRACE + 10 )) ]; then echo "when-done: running"
     else echo "when-done: no result recorded"; fi      # a reboot or a kill took whoever was running it
   fi

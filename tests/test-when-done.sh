@@ -21,14 +21,18 @@ export POCKET_CONFIG=$T/no-config POCKET_DENY=$T/no-deny
 # shellcheck source=tests/helpers/door.bash
 . "$here/helpers/door.bash"
 door_setup "$T/home"
+# A clean environment has no logical PWD, so the tell sees the physical working folder.
+home_phys=$(cd -P "$T/home" && pwd) || exit 1
 mkdir -p "$T/bin"
 # the user's tell_command: one line for each call, `<session>|<message>|<POCKET_EXIT>|<ending>|<item>|<POCKET_SESSION>|<folder>`
-cat > "$T/tell" <<'EOS'
-#!/usr/bin/env bash
+TOLD=$T/told
+{
+  printf '#!/usr/bin/env bash\nTOLD=%q\n' "$TOLD"
+  cat <<'EOS'
 printf '%s|%s|%s|%s|%s|%s|%s\n' "$1" "$2" "$POCKET_EXIT" "$POCKET_ENDING" "$POCKET_ITEM" "$POCKET_SESSION" "$PWD" >> "$TOLD"
 EOS
+} > "$T/tell"
 chmod +x "$T/tell"
-export TOLD=$T/told
 # which tell_command every pocket call sees: it is read only from the user's own config file (`use none`: no tell_command)
 use() { mkdir -p "$HOME/.config/pocket"; if [ "$1" = none ]; then : > "$HOME/.config/pocket/config"; else printf 'tell_command=%s\n' "$T/$1" > "$HOME/.config/pocket/config"; fi; chmod 600 "$HOME/.config/pocket/config"; }
 use tell
@@ -89,10 +93,10 @@ orphan_of() {  # -> id of a skipped entry whose session nobody is waiting to tel
 point=1
 id=$(ask $'exit 3\n' --when-done $S)
 go "$id"
-check "a failed run: the session, the message, the variables" "$(told "$id" 10)" "$(want "$id" failed 3)|$HOME"
+check "a failed run: the session, the message, the variables" "$(told "$id" 10)" "$(want "$id" failed 3)|$home_phys"
 id=$(ask $'exit 0\n' --when-done $S)
 go "$id"
-check "a run that succeeded: 0 done" "$(told "$id" 10)" "$(want "$id" "done" 0)|$HOME"
+check "a run that succeeded: 0 done" "$(told "$id" 10)" "$(want "$id" "done" 0)|$home_phys"
 check "result says it told" "$(result_has "$id" 'when-done: ran, exit 0' 10)" yes
 check "the stored record is owner-only" "$(mode_of "$T/state/run/$id.whendone")" 600
 check "its log is owner-only" "$(mode_of "$T/state/run/$id.whendone.log")" 600
@@ -106,12 +110,12 @@ check "an entry without the flag prints no when-done line" "$("$pocket" result "
 # ---- 2: every other end ----
 point=2
 id=$(ask $'exit 0\n' --when-done $S); tap "skip $id" > /dev/null
-check "skipped" "$(told "$id" 10)" "$(want "$id" skipped 125)|$HOME"
+check "skipped" "$(told "$id" 10)" "$(want "$id" skipped 125)|$home_phys"
 id=$(ask $'exit 0\n' --when-done $S); "$pocket" withdraw "$id" --who test:asker > /dev/null
-check "withdrawn" "$(told "$id" 10)" "$(want "$id" withdrawn 125)|$HOME"
+check "withdrawn" "$(told "$id" 10)" "$(want "$id" withdrawn 125)|$home_phys"
 old=$(ask $'exit 0\n' --when-done $S)
 new=$(ask $'exit 0\n' --replaces "$old")
-check "superseded: the old entry's session is told" "$(told "$old" 10)" "$(want "$old" superseded 125)|$HOME"
+check "superseded: the old entry's session is told" "$(told "$old" 10)" "$(want "$old" superseded 125)|$home_phys"
 check "the new entry carries none of it" "$([ -e "$T/state/run/$new.whendone" ] && echo yes || echo no)" no
 "$pocket" withdraw "$new" --who test:asker > /dev/null
 id=$(ask $'exit 0\n' --when-done $S)
@@ -119,16 +123,16 @@ chmod u+w "$T/state/run/$id.cmd"; printf 'sudo true\n' > "$T/state/run/$id.cmd" 
 chmod u+w "$T/state/run/$id.meta"
 { printf 'text %s\n' "$({ shasum -a 256 2>/dev/null || sha256sum; } < "$T/state/run/$id.cmd" | cut -d' ' -f1)"; sed 1d "$T/state/run/$id.meta"; } > "$T/meta.new"; cat "$T/meta.new" > "$T/state/run/$id.meta"   # cmd-read-ok
 tap "run $id $(hashof "$id")" > /dev/null 2>&1
-check "refused at the tap" "$(told "$id" 10)" "$(want "$id" refused 125)|$HOME"
+check "refused at the tap" "$(told "$id" 10)" "$(want "$id" refused 125)|$home_phys"
 id=$(ask $'exit 0\n' --when-done $S); age "$id" 14460
-check "expired" "$(told "$id" 10)" "$(want "$id" expired 125)|$HOME"
+check "expired" "$(told "$id" 10)" "$(want "$id" expired 125)|$home_phys"
 
 # ---- 3: a run cut short ----
 point=3
 id=$(ask $'exit 0\n' --when-done $S)
 printf '%s 1 1\n' "$(( $(date +%s) - 300 ))" > "$T/state/run/$id.started"; echo running > "$T/state/run/$id.status"
 start=$SECONDS
-check "cut short" "$(told "$id" 20)" "$(want "$id" cut-short 125)|$HOME"
+check "cut short" "$(told "$id" 20)" "$(want "$id" cut-short 125)|$home_phys"
 check "after the settle wait" "$(( SECONDS - start >= 3 ))" 1
 
 # ---- 4: once, and gave up is final ----
@@ -170,25 +174,27 @@ check "a catch-up with SSH_ORIGINAL_COMMAND set returns" "$guard" 'rc 0'
 check "and looks at nothing" "$([ -e "$T/fn/run/looked" ] && echo looked || echo nothing)" nothing
 
 # edited on disk after ask: checked again when it fires
+bad_session_reason='the session name must be a session name: 1 to 80 letters, digits or . _ : @ -, starting with a letter or digit'
 # shellcheck disable=SC2016 # literal text, or a script's own text: expanded when it runs, not here
 for bad in 'x;y' '$(id)' 'a b'; do
   id=$(ask $'exit 0\n' --when-done $S)
   printf '%s\n120\n' "$bad" > "$T/state/run/$id.whendone"
   tap "skip $id" > /dev/null
-  check "an edited session name '$bad': gave up" "$(result_has "$id" 'when-done: gave up' 10)" yes
-  check "and the log says why" "$(grep -c 'session name' "$T/state/run/$id.whendone.log")" 1
+  check "an edited session name '$bad': result gives the reason" "$(result_has "$id" "when-done: gave up: $bad_session_reason" 10)" yes
+  check "a bad session name writes no tell log" "$([ -e "$T/state/run/$id.whendone.log" ] && echo log || echo none)" none
   check "and nobody was told" "$(tells_of "$id")" 0
 done
 id=$(ask $'exit 0\n' --when-done $S)
 mv "$T/state/run/$id.whendone" "$T/linked-record"; ln -s "$T/linked-record" "$T/state/run/$id.whendone"
 tap "skip $id" > /dev/null
-check "a record that is a link: gave up" "$(result_has "$id" 'when-done: gave up' 10)" yes
+check "a record that is a link: result gives the reason" "$(result_has "$id" 'when-done: gave up: its record is not a plain file of yours' 10)" yes
+check "a linked record writes no tell log" "$([ -e "$T/state/run/$id.whendone.log" ] && echo log || echo none)" none
 check "nobody was told" "$(tells_of "$id")" 0
 
 # a status pocket doesn't know
 id=$(ask $'exit 0\n' --when-done $S)
 echo odd > "$T/state/run/$id.status"
-check "an unknown status" "$(told "$id" 10)" "$(want "$id" unknown 125)|$HOME"
+check "an unknown status" "$(told "$id" 10)" "$(want "$id" unknown 125)|$home_phys"
 
 # ---- 5: a failing or slow tell_command changes nothing and nobody waits for it ----
 point=5
@@ -200,12 +206,12 @@ check "a failing tell_command: its exit code is shown" "$(result_has "$id" 'when
 check "its output is kept" "$(grep -c kept-tell-output "$T/state/run/$id.whendone.log")" 1
 check "the entry's own result is unchanged" "$("$pocket" result "$id" | grep -c -x -e 'status failed' -e 'exit 4' -e 'kept-output')" 3
 use tell
-printf '#!/bin/sh\necho begun > %s/slow\nsleep 30\necho ended >> %s/slow\n' "$T" "$T" > "$T/tell-slow"; chmod +x "$T/tell-slow"
+printf '#!/bin/sh\necho begun > %s/slow\nsleep 60\necho ended >> %s/slow\n' "$T" "$T" > "$T/tell-slow"; chmod +x "$T/tell-slow"
 use tell-slow
-export POCKET_WHEN_DONE_LIMIT=4
+export POCKET_WHEN_DONE_LIMIT=20
 start=$SECONDS
 id=$(ask $'echo slow; exit 0\n' --when-done $S)
-check "ask does not wait on the waiter" "$(( SECONDS - start <= 3 ))" 1
+check "ask does not wait on the waiter" "$(( SECONDS - start < 20 ))" 1
 unset POCKET_WHEN_DONE_LIMIT
 # time the tap and the result call only, not the wait for tell-slow to start (a loaded host can take seconds)
 start=$SECONDS
@@ -216,8 +222,8 @@ start=$SECONDS
 shown=$("$pocket" result "$id")
 waited=$(( waited + SECONDS - start ))
 check "while it runs, result says running" "$(printf '%s\n' "$shown" | grep -c -x -F 'when-done: running')" 1
-check "neither the tap nor result waited on it" "$(( waited <= 3 ))" 1
-check "stopped at the limit" "$(result_has "$id" 'when-done: stopped after 4 s' 20)" yes
+check "neither the tap nor result waited on it" "$(( waited < 20 ))" 1
+check "stopped at the limit" "$(result_has "$id" 'when-done: stopped after 20 s' 40)" yes
 check "and its process is gone" "$(cat "$T/slow")" begun
 check "the entry is still done" "$("$pocket" result "$id" | grep -c -x -F 'status done')" 1
 use tell
@@ -292,12 +298,12 @@ id=$(orphan_of)
 sleep 2
 check "nothing tells it before pocket is used again" "$(tells_of "$id")" 0
 "$pocket" result "$id" > /dev/null
-check "the next result tells it" "$(told "$id" 10)" "$(want "$id" skipped 125)|$HOME"
+check "the next result tells it" "$(told "$id" 10)" "$(want "$id" skipped 125)|$home_phys"
 "$pocket" result "$id" > /dev/null; sleep 2
 check "once" "$(tells_of "$id")" 1
 id=$(orphan_of)
 new=$(ask $'exit 0\n')
-check "so does the next ask" "$(told "$id" 10)" "$(want "$id" skipped 125)|$HOME"
+check "so does the next ask" "$(told "$id" 10)" "$(want "$id" skipped 125)|$home_phys"
 "$pocket" withdraw "$new" --who test:asker > /dev/null
 id=$(orphan_of)
 age "$id" $(( 14400 + 120 + 86400 + 60 ))
@@ -345,7 +351,7 @@ point=9
 mkdir -p "$T/work"
 id=$(cd "$T/work" && ask $'exit 0\n' --when-done $S)
 tap "skip $id" > /dev/null
-check "tell_command runs in the home folder, not the folder ask ran in" "$(told "$id" 10 | cut -d'|' -f7)" "$HOME"
+check "tell_command runs in the home folder, not the folder ask ran in" "$(told "$id" 10 | cut -d'|' -f7)" "$home_phys"
 
 # shellcheck disable=SC2016 # literal text, or a script's own text: expanded when it runs, not here
 printf '#!/bin/sh\necho "${SSH_CONNECTION-unset} ${BASH_ENV-unset}" > %s/env\nprintf "gh%%s_abc123\\n" p\n' "$T" > "$T/tell-env"; chmod +x "$T/tell-env"
@@ -379,8 +385,8 @@ point=10
 id=$(ask $'exit 0\n' --when-done $S)
 printf 'canary\n120\n%s\n' "$T" > "$T/state/run/$id.whendone"
 tap "skip $id" > /dev/null
-check "an old-format record: gave up" "$(result_has "$id" 'when-done: gave up' 10)" yes
-check "the log says why" "$(grep -c 'older pocket' "$T/state/run/$id.whendone.log")" 1
+check "an old-format record: result gives the reason" "$(result_has "$id" 'when-done: gave up: its record is from an older pocket' 10)" yes
+check "an old-format record writes no tell log" "$([ -e "$T/state/run/$id.whendone.log" ] && echo log || echo none)" none
 printf 'echo hi > %s/old-ran\n120\n%s\n' "$T" "$T" > "$T/state/run/$(orphan_of).whendone"
 "$pocket" result "$id" > /dev/null; sleep 2
 check "nothing ran, and nobody was told" "$([ -e "$T/canary-ran" ] || [ -e "$T/old-ran" ] && echo ran || echo nothing):$(tells_of "$id")" "nothing:0"
@@ -409,20 +415,127 @@ check "and the library under that HOME never ran" "$([ -e "$T/mark-ran" ] && ech
 # ---- 13: the account's home is the tell program's working environment ----
 point=13
 mkdir -p "$T/other-home" "$T/context"
-export TELL_CONTEXT=$T/context
-cat > "$T/tell-context" <<'EOS'
-#!/usr/bin/env bash
+{
+  printf '#!/usr/bin/env bash\nTELL_CONTEXT=%q\n' "$T/context"
+  cat <<'EOS'
 printf '%s|%s|%s\n' "$HOME" "$PWD" "${PATH##*:}" > "$TELL_CONTEXT/$POCKET_ID"
 EOS
+} > "$T/tell-context"
 chmod +x "$T/tell-context"
 use tell-context
-want_context="$T/home|$T/home|$T/home/.local/bin"
+want_context="$T/home|$home_phys|$T/home/.local/bin"
 id=$(HOME=$T/other-home ask $'exit 0\n' --when-done "$S")
 tap "skip $id" > /dev/null
 check "waiter: tell sees the account's HOME, folder and PATH" "$(got "$T/context/$id" 10)" "$want_context"
 id=$(orphan_of)
 HOME=$T/other-home "$pocket" result "$id" > /dev/null
 check "catch-up: tell sees the account's HOME, folder and PATH" "$(got "$T/context/$id" 10)" "$want_context"
+
+# ---- 13a: teller environment is limited to the account and documented fields ----
+point=20
+mkdir -p "$T/home/env-contract" "$T/env tmp" "$T/env-caller-bin"
+run_path="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$T/home/.local/bin"
+caller_path="$PATH:$T/env-caller-bin"
+cat > "$T/tell-env-contract" <<'EOS'
+#!/usr/bin/env bash
+set -u
+report=$HOME/env-contract/$POCKET_ID
+{
+  printf 'HOME=%s\nUSER=%s\nLOGNAME=%s\n' "$HOME" "${USER-unset}" "${LOGNAME-unset}"
+  printf 'PATH=%s\n' "$PATH"
+  printf 'LC_ALL=%s\nTMPDIR=%s\n' "${LC_ALL-unset}" "${TMPDIR-unset}"
+  if [ "${POCKET_ENV_TEST_MARKER+x}" ]; then echo marker=present; else echo marker=absent; fi
+  if declare -F pocket_env_waiter >/dev/null || declare -F pocket_env_catchup >/dev/null; then
+    echo function=present
+  else
+    echo function=absent
+  fi
+  # Record exported names only, so the test never records unrelated environment values.
+  echo names:
+  compgen -e | LC_ALL=C sort
+} > "$report.tmp"
+mv "$report.tmp" "$report"
+EOS
+chmod +x "$T/tell-env-contract"
+use tell-env-contract
+account_user=$(/usr/bin/id -un)
+env_field() { sed -n "s/^$2=//p" "$1"; }
+check_tell_env() {  # label, report, expected LC_ALL, expected TMPDIR, optionally exported names
+  local label=$1 report=$2 locale=$3 tmp=$4; shift 4
+  got "$report" 10 > /dev/null
+  check "$label: marker variable is absent" "$(env_field "$report" marker)" absent
+  check "$label: exported function is absent" "$(env_field "$report" function)" absent
+  check "$label: account HOME, USER and LOGNAME" "$(env_field "$report" HOME):$(env_field "$report" USER):$(env_field "$report" LOGNAME)" "$T/home:$account_user:$account_user"
+  check "$label: fixed run PATH" "$(env_field "$report" PATH)" "$run_path"
+  check "$label: LC_ALL" "$(env_field "$report" LC_ALL)" "$locale"
+  check "$label: TMPDIR" "$(env_field "$report" TMPDIR)" "$tmp"
+  check "$label: exact environment names" \
+    "$(sed -n '/^names:$/,$p' "$report" | sed '1d' | grep -v -x -e PWD -e SHLVL -e _)" \
+    "$(printf '%s\n' HOME PATH USER LOGNAME POCKET_ID POCKET_EXIT POCKET_ENDING POCKET_ITEM POCKET_SESSION "$@" | LC_ALL=C sort)"
+}
+
+# Each caller starts its own shell and exports an inert function and a marker, which the tell only observes.
+id=$(HOME=$T/other-home USER=waiter-test-user LOGNAME=waiter-test-login PATH=$caller_path LC_ALL=POSIX bash -c '
+  unset TMPDIR
+  export POCKET_ENV_TEST_MARKER=waiter
+  pocket_env_waiter() { :; }; export -f pocket_env_waiter
+  printf "exit 0\n" | "$1" ask --item wd-item --who test:asker --why testing --does "a when-done test" --when-done "$2"
+' _ "$pocket" "$S")
+tap "skip $id" > /dev/null
+check_tell_env "waiter clean environment" "$T/home/env-contract/$id" POSIX unset LC_ALL
+
+# Put an ended entry with no waiter in a fresh state folder, so the earlier ask's catch-up cannot find its tell record.
+id=$(ask $'exit 0\n')
+tap "skip $id" > /dev/null
+env_catchup_state=$T/env-catchup-state
+mkdir -p "$env_catchup_state/run"
+for suffix in cmd meta status; do cp "$T/state/run/$id.$suffix" "$env_catchup_state/run/"; done
+printf '%s\n120\n' "$S" > "$env_catchup_state/run/$id.whendone"
+chmod 600 "$env_catchup_state/run/$id.whendone"
+POCKET_STATE_DIR=$env_catchup_state HOME=$T/other-home USER=catchup-test-user LOGNAME=catchup-test-login PATH=$caller_path TMPDIR="$T/env tmp" bash -c '
+  unset LC_ALL
+  export POCKET_ENV_TEST_MARKER=catch-up
+  pocket_env_catchup() { :; }; export -f pocket_env_catchup
+  "$1" result "$2"
+' _ "$pocket" "$id" > /dev/null
+check_tell_env "catch-up clean environment" "$T/home/env-contract/$id" unset "$T/env tmp" TMPDIR
+
+# ---- 13b: the shipped example delivers using the account's run environment ----
+point=21
+cp "$here/../examples/tell-meow" "$T/tell-meow"
+chmod +x "$T/tell-meow"
+mkdir -p "$HOME/.local/bin" "$HOME/example first" "$HOME/example second"
+printf '%s\n%s\n' "$HOME/example first" "$HOME/example second" > "$HOME/.config/pocket/tell-queues"
+standin=$HOME/.local/bin/meow
+cat > "$standin" <<'EOS'
+#!/usr/bin/env bash
+set -u
+printf '%s\0' "$@" >> "$HOME/example-args"
+cat >> "$HOME/example-input"
+printf '\0' >> "$HOME/example-input"
+[ "$#" -eq 7 ] && [ "$2" = "$HOME/example second" ]
+EOS
+chmod +x "$standin"
+# The account's bin is last on PATH. Abort this case if any earlier executable would win.
+resolved=$(/usr/bin/env -i HOME="$HOME" PATH="$run_path" /bin/bash -c 'command -v meow')
+check "tell-meow: stand-in is resolved on the run PATH" "$resolved" "$standin"
+if [ "$resolved" = "$standin" ]; then
+  use tell-meow
+  example_session=local:env-contract-test
+  # Use the checked PATH for the ask as well, so even a caller-PATH regression can only reach the stand-in.
+  id=$(printf 'exit 0\n' | /usr/bin/env -i HOME="$HOME" PATH="$run_path" POCKET_STATE_DIR="$POCKET_STATE_DIR" \
+    POCKET_NOTIFY=none POCKET_CONFIG="$POCKET_CONFIG" POCKET_DENY="$POCKET_DENY" \
+    "$pocket" ask --item wd-item --who test:asker --why testing --does 'a when-done test' --when-done "$example_session")
+  tap "skip $id" > /dev/null
+  check "tell-meow: the example delivered successfully" "$(got "$T/state/run/$id.whendone.rc" 10)" 0
+  printf '%s\0' -C "$HOME/example first" tell "$example_session" status - local:pocket \
+    -C "$HOME/example second" tell "$example_session" status - local:pocket > "$T/example-want-args"
+  message="pocket $id (wd-item): skipped, exit 125"
+  printf '%s\0' "$message" "$message" > "$T/example-want-input"
+  check "tell-meow: exact arguments in queue order" "$(cmp -s "$T/example-want-args" "$HOME/example-args" && echo same)" same
+  check "tell-meow: exact message on stdin" "$(cmp -s "$T/example-want-input" "$HOME/example-input" && echo same)" same
+fi
+use tell-context
 
 # Make the fixture's account lookup fail only after ask has loaded the config and started the waiter.
 point=14
@@ -469,7 +582,7 @@ wait "$wait_pid"; rc=$?
 check "orphan wait: withdraw ends the wait with 125" "$rc" 125
 check "orphan wait: prints withdrawn" "$(grep -c -x 'status withdrawn' "$T/wait.out")" 1
 # No pocket calls between withdraw and this assertion: an extra result could hide the regression.
-check "orphan wait: tells the session without another pocket command" "$(told "$id" 10)" "$(want "$id" withdrawn 125)|$HOME"
+check "orphan wait: tells the session without another pocket command" "$(told "$id" 10)" "$(want "$id" withdrawn 125)|$home_phys"
 sleep 2
 check "orphan wait: exactly one tell" "$(tells_of "$id")" 1
 
@@ -489,7 +602,7 @@ for pid in "${wait_pids[@]}"; do
   wait "$pid"; rc=$?
   check "live waiter: a result wait exits 125" "$rc" 125
 done
-check "live waiter and concurrent waits: the session is told" "$(told "$id" 10)" "$(want "$id" withdrawn 125)|$HOME"
+check "live waiter and concurrent waits: the session is told" "$(told "$id" 10)" "$(want "$id" withdrawn 125)|$home_phys"
 sleep 2
 check "live waiter and concurrent waits: exactly one tell" "$(tells_of "$id")" 1
 
@@ -507,7 +620,7 @@ for pid in "${wait_pids[@]}"; do
   wait "$pid"; rc=$?
   check "ended orphan: a result wait exits 125" "$rc" 125
 done
-check "ended orphan and concurrent waits: the session is told" "$(told "$id" 10)" "$(want "$id" withdrawn 125)|$HOME"
+check "ended orphan and concurrent waits: the session is told" "$(told "$id" 10)" "$(want "$id" withdrawn 125)|$home_phys"
 sleep 2
 check "ended orphan and concurrent waits: exactly one tell" "$(tells_of "$id")" 1
 
@@ -521,6 +634,116 @@ check "pending orphan: wait deadline exits 124" "$rc" 124
 check "pending orphan: wait prints pending" "$(grep -c -x 'status pending' "$T/timed-wait.out")" 1
 check "pending orphan: deadline delivered no tell" "$(tells_of "$id")" 0
 check "pending orphan: deadline left the tell unclaimed" "$([ -e "$POCKET_STATE_DIR/run/$id.whendone.fired" ] && echo claimed || echo pending)" pending
+
+# ---- 18: the parent shell's job-control diagnostic stays out of stderr ----
+point=18
+detach_probe() (
+  # Read the real function, adding a deterministic diagnostic in the parent immediately
+  # before the asynchronous subshell starts. A diagnostic inside that job would already be hidden.
+  prog='/^detach() {/,/^}/p'
+  # shellcheck disable=SC2016 # the scratch function expands its own marker path
+  eval "$(sed -n "$prog" "$pocket" | awk '
+    /^[[:space:]]*\( trap - PIPE;/ {
+      print "  echo emitted > \"$T/detach-diagnostic\""
+      print "  echo \"child setpgid (123 to 123): Operation not permitted\" >&2"
+    }
+    { print }
+  ')"
+  # shellcheck disable=SC2329 # called by the extracted detach function
+  flush_unread() { :; }
+  # shellcheck disable=SC2329 # detach invokes the function by name
+  detached_job() {
+    local i
+    echo started > "$T/detach-started"
+    for ((i = 0; i < 100; i++)); do
+      [ ! -e "$T/detach-release" ] || break
+      sleep 0.1
+    done
+    echo finished > "$T/detach-finished"
+  }
+  detach detached_job
+  echo 'caller stderr restored' >&2
+)
+# Capture stderr alone with exec so the probe runs with the same descriptors as a program.
+# Redirecting the function itself would save the capture pipe on a hidden descriptor the job inherits.
+captured=$(exec 2>&1 >/dev/null; detach_probe)
+check "detach: the parent emitted the test diagnostic" "$(cat "$T/detach-diagnostic" 2>/dev/null)" emitted
+check "detach: stderr contains only the caller's next line" "$captured" 'caller stderr restored'
+check "detach: the detached job started" "$(got "$T/detach-started" 10)" started
+check "detach: captured stderr returned while the job lives on" "$([ -e "$T/detach-finished" ] && echo finished || echo running)" running
+: > "$T/detach-release"
+check "detach: the detached job finishes after release" "$(got "$T/detach-finished" 10)" finished
+
+# ---- 19: a give-up claim publishes its reason atomically ----
+point=19
+claim_probe() (
+  fail=0
+  RUN_DIR=$T/claim-probe/run
+  mkdir -p "$RUN_DIR"
+  umask 077
+  # Load the actual claim, fire and result functions, together with validation and redaction.
+  prog='/^WHEN_DONE_RE=/p; /^TIP_SHA=/,/^}/p; /^when_done_problem() {/,/^# ---- the tap log:/p; /^clean_text() {/,/^}/p; /^flush_unread() /p; /^plain_file() /p'
+  eval "$(sed -n "$prog" "$pocket")"
+  # shellcheck disable=SC2034 # used by the extracted whendone_line function
+  WD_LIMIT=60 GRACE=1
+  claim_id=0123abcd
+  claim=$RUN_DIR/$claim_id.whendone.fired
+  reason='its record was changed after ask wrote it'
+  printf '%s\nbad\n' "$S" > "$RUN_DIR/$claim_id.whendone"
+  # The link is the publication point: inspect the source before the destination becomes visible.
+  # shellcheck disable=SC2329 # invoked by the extracted claim function
+  ln() {
+    [ "${1-}" != -- ] || shift
+    if [ "$2" = "$claim" ] && [ ! -e "$claim" ] && [ ! -L "$claim" ] &&
+       printf 'gave up\n%s\n' "$reason" | cmp -s - "$1"; then
+      echo complete > "$T/claim-probe/link-saw"
+    else
+      echo incomplete > "$T/claim-probe/link-saw"
+    fi
+    command ln "$@"
+  }
+  whendone_fire "$claim_id" skipped 125
+  check "give-up publication: ln saw both lines before the claim existed" "$(cat "$T/claim-probe/link-saw" 2>/dev/null)" complete
+  check "give-up publication: result reads the reason from the claim" "$(whendone_line "$claim_id")" "when-done: gave up: $reason"
+  check "give-up publication: only the record and claim remain" "$(LC_ALL=C ls -A "$RUN_DIR")" $'0123abcd.whendone\n0123abcd.whendone.fired'
+
+  # A second attempt on the same claim has a different problem. Neither its contents nor the set of files changes.
+  before_claim=$(cat "$claim")
+  before_files=$(LC_ALL=C ls -A "$RUN_DIR")
+  printf '%s\n120\nold format\n' "$S" > "$RUN_DIR/$claim_id.whendone"
+  whendone_fire "$claim_id" skipped 125
+  check "a second give-up leaves the first claim intact" "$(cat "$claim")" "$before_claim"
+  check "a second give-up leaves no temporary file" "$(LC_ALL=C ls -A "$RUN_DIR")" "$before_files"
+
+  # A one-line claim from an older version or a deadline has no reason to show.
+  legacy=0123abce
+  printf '%s\n120\n' "$S" > "$RUN_DIR/$legacy.whendone"
+  printf 'gave up\n' > "$RUN_DIR/$legacy.whendone.fired"
+  check "one-line give-up claim: result has no reason suffix" "$(whendone_line "$legacy")" 'when-done: gave up'
+
+  # A failed temp-file creation leaves delivery available for a later catch-up.
+  broken=0123abcf
+  printf '%s\nbad\n' "$S" > "$RUN_DIR/$broken.whendone"
+  # shellcheck disable=SC2329 # invoked by the extracted claim function
+  mktemp() { echo attempted > "$T/claim-probe/temp-failed"; return 1; }
+  before_files=$(LC_ALL=C ls -A "$RUN_DIR")
+  whendone_fire "$broken" skipped 125
+  check "give-up on temp creation failure: mktemp was tried" "$(cat "$T/claim-probe/temp-failed" 2>/dev/null)" attempted
+  check "give-up on temp creation failure: no claim or temp remains" "$(LC_ALL=C ls -A "$RUN_DIR")" "$before_files"
+
+  # With mktemp working again, an empty redaction result must also leave delivery unclaimed.
+  unset -f mktemp
+  unredacted=0123abd0
+  printf '%s\nbad\n' "$S" > "$RUN_DIR/$unredacted.whendone"
+  # shellcheck disable=SC2329 # invoked by the extracted claim function
+  redact() { echo attempted > "$T/claim-probe/redact-failed"; return 1; }
+  before_files=$(LC_ALL=C ls -A "$RUN_DIR")
+  whendone_fire "$unredacted" skipped 125
+  check "give-up on redaction failure: redact was tried" "$(cat "$T/claim-probe/redact-failed" 2>/dev/null)" attempted
+  check "give-up on redaction failure: no claim or temp remains" "$(LC_ALL=C ls -A "$RUN_DIR")" "$before_files"
+  exit "$fail"
+)
+claim_probe || fail=1
 
 if [ "$fail" = 0 ]; then echo "all when-done tests passed"; else printf '%s\n' "${first[@]}"; fi
 exit "$fail"

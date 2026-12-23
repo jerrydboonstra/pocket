@@ -19,6 +19,9 @@ check "install: exit" "$(install_pocket)" 0
 check "pocket is installed and runs" "$([ -x "$bin/pocket" ] && echo yes)" yes
 check "lib is installed" "$(cmp -s "$root/lib/config.sh" "$H/.local/share/pocket/lib/config.sh" && echo same)" same
 check "the shortcut's icon is installed" "$(cmp -s "$root/assets/shortcut-icon.png" "$H/.local/share/pocket/assets/shortcut-icon.png" && echo same)" same
+check "tell-meow is installed and executable" "$([ -x "$H/.local/share/pocket/tell-meow" ] && echo yes)" yes
+check "tell-meow is a byte-identical copy" "$(cmp -s "$root/examples/tell-meow" "$H/.local/share/pocket/tell-meow" && echo same)" same
+check "plain install leaves config alone" "$([ ! -e "$H/.config/pocket" ] && echo yes)" yes
 check "phone is a two-line wrapper" "$(wc -l < "$bin/phone" | tr -d ' ')" 2
 check "which execs pocket's absolute path" "$(sed -n 2p "$bin/phone")" "exec $bin/pocket \"\$@\""
 

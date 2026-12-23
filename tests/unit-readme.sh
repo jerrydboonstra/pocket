@@ -16,7 +16,9 @@ line_of() { grep -n -F -e "$1" <<<"$2" | head -n 1 | cut -d: -f1; }
 # shellcheck disable=SC2016 # the backticks are the literal Markdown being searched for
 check "tell docs: account home, HOME and PATH" "$(grep -c -F 'in your account'\''s home, with `HOME` set to it and your account'\''s `PATH`' "$reference")" 1
 # shellcheck disable=SC2016 # the backticks are the literal Markdown being searched for
-check "tell docs: the reboot exception includes HOME" "$(grep -c -F 'Apart from `HOME`, `PATH` and the variables above' "$reference")" 1
+check "tell docs: clean environment" "$(grep -c -F 'Pocket passes only `HOME`, `PATH` and the variables below. A tell program that needs another variable, such as `SSH_AUTH_SOCK`, must set it itself.' "$reference")" 1
+# shellcheck disable=SC2016 # the backticks are the literal Markdown being searched for
+check "tell docs: old reboot environment exception is gone" "$(grep -c -F 'Apart from `HOME`, `PATH` and the variables above' "$reference")" 0
 check "tell docs: marked osascript example and linked tell-meow script, both valid bash" "$(python3 -I - "$reference" "$here/../examples/tell-meow" <<'PY'
 import re
 import subprocess
@@ -40,6 +42,14 @@ else:
     print("both examples valid")
 PY
 )" "both examples valid"
+
+# Both tell-meow setup docs name the supported installer option. The osascript marker above is a separate example.
+for page in "$reference" "$here/../examples/README.md"; do
+  check "tell-meow docs (${page##*/}): name the install option" "$([ "$(grep -c -F -e '--tell-meow' "$page")" -ge 1 ] && echo yes)" yes
+  check "tell-meow docs (${page##*/}): no old no-install claim" "$(grep -v -F '# Example: pocket does not install or run this by default' "$page" | grep -c -i -E 'pocket (does not|doesn.t) install')" 0
+  check "tell-meow docs (${page##*/}): say how to disable delivery" "$([ "$(grep -i -E 'delete|remove' "$page" | grep -c -F 'tell_command')" -ge 1 ] && echo yes)" yes
+done
+check "tell-meow docs: SSH agent is absent" "$([ "$(grep -c -F 'SSH_AUTH_SOCK' "$here/../examples/README.md")" -ge 1 ] && echo yes)" yes
 
 # "A Home Screen icon": the control is switched from icon to picture before the image is chosen
 icon=$(section '## A Home Screen icon' "$phone")
@@ -163,7 +173,7 @@ check "front page: the section it links is there" "$(grep -c -x -F "## Why it's 
 safe=$(section "## Why it's safe")
 # shellcheck disable=SC2016 # the backticks are the README's own, not a command
 check "why it's safe: who the tap guards against" "$(grep -c -F '**Who the tap guards against:** agents limited to exact `pocket ask` and `pocket result` calls. Only your tap runs queued commands.' <<<"$safe")" 1
-check "why it's safe: who it doesn't" "$(grep -c -F "**Who it doesn't:** an agent with your shell, another ssh login as the same user, or agents started over ssh (such as \`claude -p\`). Local calls still trust their library path, settings and \`HOME\`." <<<"$safe")" 1
+check "why it's safe: who it doesn't" "$(grep -c -F "**Who it doesn't:** an agent with your shell, another ssh login as the same user, or agents started over ssh (such as \`claude -p\`). Local calls still trust their settings and \`HOME\`." <<<"$safe")" 1
 
 # links: every relative link and image in README.md and docs/*.md names a file that exists, and an anchor its headings make
 links=$(python3 -I - "$here/.." <<'PY'

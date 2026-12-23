@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.0 (2026-12-23)
+
+**Your shortcuts:** nothing to do.
+
+### Queueing from a session
+
+- `./install.sh --tell-meow <queue folder>` sets up delivery of `--when-done` messages to Cat Herder sessions. Every install now copies the `tell-meow` program to `~/.local/share/pocket`, and it does nothing until you turn it on.
+- A tell program now gets a clean environment: `HOME`, `PATH` and the variables the reference lists, nothing else from the shell that asked. One that needs more, such as `SSH_AUTH_SOCK`, must set it itself.
+- When pocket gives up on telling a session because its record is bad, `pocket result` says why.
+- The Pocket skill tells an agent to wait for a result with `pocket result <id> --wait 100`, repeated until the entry ends.
+- On macOS's built-in bash, `pocket ask` no longer prints a stray `setpgid` line before the id.
+
 ## 1.0.4 (2026-12-22)
 
 **Your shortcuts:** nothing to do.
