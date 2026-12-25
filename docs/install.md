@@ -12,18 +12,15 @@
 - **A notify host:** if a notification is sent from another computer (`notify_host`, see [Notifications](notifications.md)), this computer needs ssh to it with no password prompt.
 - **Sending with Pushover:** the computer that sends needs curl, pocket and your two key commands.
 
-These commands install the highest-numbered stable release.
+These commands install the latest release.
 
 ```bash
-git clone --no-checkout https://github.com/jerrydboonstra/pocket &&
+git clone -b stable https://github.com/jerrydboonstra/pocket &&
 cd pocket &&
-git fetch --tags origin &&
-tags=$(git ls-remote --tags --refs --sort=-v:refname origin) &&
-release=$(awk '$2 ~ /^refs\/tags\/v[0-9]+\.[0-9]+\.[0-9]+$/ { print $1; exit }' <<< "$tags") &&
-test -n "$release" &&
-git checkout --detach "$release" &&
 make install
 ```
+
+The `stable` branch moves only when a release is made. `main` can hold work that isn't released yet.
 
 Without make, replace `make install` with `./install.sh` in the block.
 
@@ -55,20 +52,22 @@ To get the public key again, repeat the device-key step above ([See the key](pho
 
 **Then turn on notifications.** An approval opens from a notification's link, so without one the device has nothing to open: [Notifications](notifications.md) sets up Pushover or a program of your own.
 
-**Claude Code plugin:** Before each prompt, a hook runs `pocket where` and, only when it says `phone`, adds a one-line device hint to the session. Install it with the two commands on the [front page](../README.md#install).
+**Claude Code plugin:** Before each prompt, a hook runs `pocket where` and, only when it says `phone`, adds a one-line device hint to the session. Install it with the one command on the [front page](../README.md#install); it needs Claude Code 2.1.292 or later (2.1.275 inside a session). An older version takes two:
+
+```bash
+claude plugin marketplace add 'jerrydboonstra/pocket#stable'
+claude plugin install pocket@pocket
+```
 
 ## Upgrade
 
-**Upgrade to the highest-numbered stable release.** Run these commands in a clean `pocket` checkout.
+**Upgrade to the latest release.** Run these commands in a clean `pocket` checkout, however you made it.
 
 ```bash
-git fetch --tags origin &&
-tags=$(git ls-remote --tags --refs --sort=-v:refname origin) &&
-release=$(awk '$2 ~ /^refs\/tags\/v[0-9]+\.[0-9]+\.[0-9]+$/ { print $1; exit }' <<< "$tags") &&
-test -n "$release" &&
-git checkout --detach "$release" &&
-changes=$(git status --porcelain) &&
-test -z "$changes" &&
+test -z "$(git status --porcelain)" &&
+git fetch origin &&
+git checkout stable &&
+git pull --ff-only &&
 make install &&
 ~/.local/bin/pocket version
 ```

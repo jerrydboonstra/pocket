@@ -86,33 +86,29 @@ Full list, by permission mode: [Where this holds](docs/where-this-holds.md).
 
 **You need macOS or Linux, bash 3.2+, ssh and an ssh server the device can reach; the shortcut needs a Mac with python3.**
 
-Install the highest-numbered stable release on each target computer.
+**The plugin, for your Claude Code agent.** It teaches your agent when and how to queue commands, and hints when you're likely on your phone.
 
 ```bash
-git clone --no-checkout https://github.com/jerrydboonstra/pocket &&
+claude plugin install pocket --marketplace 'jerrydboonstra/pocket#stable'
+```
+
+In a session: `/plugin install pocket --marketplace jerrydboonstra/pocket#stable`. An older Claude Code takes [two commands](docs/install.md).
+
+**The `pocket` command, on each computer you want to reach.** The plugin needs it too.
+
+```bash
+git clone -b stable https://github.com/jerrydboonstra/pocket &&
 cd pocket &&
-git fetch --tags origin &&
-tags=$(git ls-remote --tags --refs --sort=-v:refname origin) &&
-release=$(awk '$2 ~ /^refs\/tags\/v[0-9]+\.[0-9]+\.[0-9]+$/ { print $1; exit }' <<< "$tags") &&
-test -n "$release" &&
-git checkout --detach "$release" &&
 make install
 ```
 
-Without make, use `./install.sh` in its place. `make install FORCE=1` replaces a foreign `phone`. Add `~/.local/bin` to `PATH` before running `pocket`.
+`stable` is always the latest release. Without make, use `./install.sh` in its place. `make install FORCE=1` replaces a foreign `phone`. Add `~/.local/bin` to `PATH` before running `pocket`. No Claude Code? Skip the plugin ([more](docs/install.md)).
+
+**Then set up your phone.**
 
 1. **Make the shortcut:** `mkdir -p ~/.config/pocket`, list computers in `~/.config/pocket/hosts`. On a Mac, run `pocket shortcut make`, then AirDrop it.
 2. **Add the key:** Share Public Key in its SSH action, send it to each computer, `pocket key add` it.
 3. **Notifications:** set `notify=pushover` and the two commands that print your Pushover keys.
-
-**The optional [plugin](docs/install.md), for your Claude Code agent.** It teaches your agent when and how to queue commands, and hints when you're likely on your phone. It needs `pocket` on your `PATH` (run `make install` first).
-
-```bash
-claude plugin marketplace add jerrydboonstra/pocket
-claude plugin install pocket@pocket
-```
-
-In a session: `/plugin marketplace add jerrydboonstra/pocket`, then `/plugin install pocket@pocket`.
 
 ## More
 

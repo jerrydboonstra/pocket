@@ -89,15 +89,23 @@ check "grid: the five captures, in step order" "$(grep -o -E 'assets/push-[a-z]+
 check "grid: no picture is called an older capture" "$(grep -c -i -E 'older (capture|dialog)' "$readme")" 0
 # the grid's columns are equal: the first row's cells set them, so no long caption squashes the other column
 check "grid: each cell of the first row takes half the width" "$(grep -c -E '^<td width="50%" valign="middle"><b>[12]\.' "$readme")" 2
-# install: the pocket command first, then the plugin for a Claude Code agent, from the public repo (the owner's 43a)
+# install: the plugin first, in one line, then the pocket command from the stable branch, from the public repo (the owner's 33a)
 install=$(section '## Install')
-cmd_at=$(grep -n -x 'make install' <<<"$install" | head -1 | cut -d: -f1)   # the command line, not a mention of it
-add_at=$(line_of 'claude plugin marketplace add jerrydboonstra/pocket' "$install")
-get_at=$(line_of 'claude plugin install pocket@pocket' "$install")
-check "install: the pocket command comes before the plugin" "$([ -n "$cmd_at" ] && [ -n "$add_at" ] && [ "$cmd_at" -lt "$add_at" ] && echo before)" before
-check "install: the marketplace is added before the plugin is installed" "$([ -n "$add_at" ] && [ -n "$get_at" ] && [ "$add_at" -lt "$get_at" ] && echo before)" before
+plugin="claude plugin install pocket --marketplace 'jerrydboonstra/pocket#stable'"
+get_at=$(grep -n -x -F "$plugin" <<<"$install" | head -1 | cut -d: -f1)
+clone_at=$(line_of 'git clone' "$install")
+check "install: the plugin comes before the pocket command" "$([ -n "$get_at" ] && [ -n "$clone_at" ] && [ "$get_at" -lt "$clone_at" ] && echo before)" before
+check "install: the plugin is one line, quoted" "$(awk '/^```bash$/ { b = 1; n = 0; next } b && /^```$/ { if (f) print n; b = f = 0; next } b { n++; if (/claude plugin/) f = 1 }' <<<"$install")" 1
+clone=$(awk '/^```bash$/ { b = 1; t = ""; next } b && /^```$/ { if (t ~ /git clone/) { printf "%s", t; exit } b = 0; next } b { t = t $0 "\n" }' <<<"$install")
+check "install: the clone block is three lines" "$(grep -c '' <<<"$clone")" 3
+check "install: it clones the stable branch" "$(head -n 1 <<<"$clone")" "git clone -b stable https://github.com/jerrydboonstra/pocket &&"
+check "install: it ends in make install" "$(tail -n 1 <<<"$clone")" "make install"
 check "install: the plugin is named for a Claude Code agent" "$(grep -c -F 'for your Claude Code agent' <<<"$install")" 1
-check "install: the in-session forms are beside them" "$(grep -F '/plugin marketplace add jerrydboonstra/pocket' <<<"$install" | grep -c -F '/plugin install pocket@pocket')" 1
+# shellcheck disable=SC2016 # the backticks are the text searched for
+check "install: the in-session form is beside it" "$(grep -c -F 'In a session: `/plugin install pocket --marketplace jerrydboonstra/pocket#stable`.' <<<"$install")" 1
+guide=$here/../docs/install.md
+check "install: an older Claude Code's two commands are on the install page" "$(grep -c -x -F -e "claude plugin marketplace add 'jerrydboonstra/pocket#stable'" -e 'claude plugin install pocket@pocket' "$guide")" 2
+check "install: neither page picks a release tag itself" "$(cat "$readme" "$guide" | grep -c -F 'git ls-remote --tags')" 0
 check "install: no placeholder for the marketplace source" "$(grep -c -F '<path to this repo>' "$readme")" 0
 # shellcheck disable=SC2016 # the backticks are the text searched for
 check "install: the hook's sentence moved to the install page" "$(grep -c -F 'a hook runs `pocket where`' "$here/../docs/install.md")" 1
