@@ -246,6 +246,12 @@ check "front page: it names Full command as where the command is read" "$(grep -
 check "front page: its limits say to read Full command before Go" "$(grep -c -F -- '- **Read Full command before Go:**' "$readme")" 1
 check "front page: the line between them is blank" "$(sed -n "$((intro_end + 1))p" "$readme")" ""
 check "front page: the section it links is there" "$(grep -c -x -F "## Why it's safe" "$readme")" 1
+check "front page: the intro links to Reaching your computer" "$(sed -n "${intro_end}p" "$readme" | grep -c -F '[away](#reaching-your-computer)')" 1
+reaching=$(section '## Reaching your computer')
+check "reaching your computer: links Tailscale" "$(grep -c -F '[Tailscale](https://tailscale.com)' <<<"$reaching")" 1
+check "reaching your computer: never forward port 22" "$(grep -c -F "Never forward ssh's port 22 on your router." <<<"$reaching")" 1
+check "reaching your computer: links the away setup" "$(grep -c -F '](docs/install.md#on-the-go)' <<<"$reaching")" 1
+check "reaching your computer: links the Mac settings" "$(grep -c -F '](docs/install.md#set-up-your-mac)' <<<"$reaching")" 1
 # who the tap guards against, and who it doesn't: two lines in Why it's safe
 safe=$(section "## Why it's safe")
 # shellcheck disable=SC2016 # the backticks are the README's own, not a command
