@@ -4,7 +4,7 @@
 
 **Set up:** [1. Name your computers](#1-name-your-computers) · [2. Make the shortcut](#2-make-the-shortcut) · [3. Let the device in](#3-let-the-device-in-on-each-computer) · [4. The first run](#4-the-first-run)<br>**Later:** [Can't connect](#if-the-phone-cant-connect) · [iPad](#ipad) · [A Home Screen icon](#a-home-screen-icon) · [Replacing a shortcut](#replacing-a-shortcut-you-already-have) · [Building it by hand](#building-it-by-hand-instead)
 
-<img src="../assets/shortcut-card-light.png#gh-light-mode-only" alt="The Pocket shortcut's tile, and its card: read the entry over SSH, choose Go, Skip or Full command, send it, show the result." width="360"><img src="../assets/shortcut-card-dark.png#gh-dark-mode-only" alt="The Pocket shortcut's tile, and its card: read the entry over SSH, choose Go, Skip or Full command, send it, show the result." width="360">
+<a href="https://jerryboonstra.com/readme/pocket/shortcut-card-light-v1.png#gh-light-mode-only"><img src="https://jerryboonstra.com/readme/pocket/shortcut-card-light-v1.png" alt="The Pocket shortcut's tile, and its card: read the entry over SSH, choose Go, Skip or Full command, send it, show the result." width="360"></a><a href="https://jerryboonstra.com/readme/pocket/shortcut-card-dark-v1.png#gh-dark-mode-only"><img src="https://jerryboonstra.com/readme/pocket/shortcut-card-dark-v1.png" alt="The Pocket shortcut's tile, and its card: read the entry over SSH, choose Go, Skip or Full command, send it, show the result." width="360"></a>
 
 <blockquote><sub>A drawing of a one-computer shortcut, not a capture. The wording on your device may differ.</sub></blockquote>
 

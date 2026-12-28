@@ -1,4 +1,4 @@
-<img src="assets/logo-light.png#gh-light-mode-only" alt="A phone showing an orange check, standing in a blue pocket." width="104"><img src="assets/logo-dark.png#gh-dark-mode-only" alt="A phone showing an orange check, standing in a blue pocket." width="104">
+<a href="https://jerryboonstra.com/readme/pocket/logo-light-v1.png#gh-light-mode-only"><img src="https://jerryboonstra.com/readme/pocket/logo-light-v1.png" alt="A phone showing an orange check, standing in a blue pocket." width="104"></a><a href="https://jerryboonstra.com/readme/pocket/logo-dark-v1.png#gh-dark-mode-only"><img src="https://jerryboonstra.com/readme/pocket/logo-dark-v1.png" alt="A phone showing an orange check, standing in a blue pocket." width="104"></a>
 
 # pocket
 
@@ -10,7 +10,7 @@ A script or an agent queues a command with `pocket ask`. You read the ask on the
 
 **Your phone approves; it can never send a command. [Why it's safe ↓](#why-its-safe)**
 
-**Works with** Apple's Shortcuts app and <a href="https://pushover.net"><img src="assets/pushover-logo.png" alt="" width="20"> Pushover</a>. Pushover's link opens the shortcut at the waiting command. $4.99 once per platform after a 30-day free trial, no subscription ([pricing](https://pushover.net/pricing)). Approvals need it or a notify program.
+**Works with** Apple's Shortcuts app and <a href="https://pushover.net"><img src="https://jerryboonstra.com/readme/pocket/pushover-logo-v1.png" alt="" width="20"> Pushover</a>. Pushover's link opens the shortcut at the waiting command. $4.99 once per platform after a 30-day free trial, no subscription ([pricing](https://pushover.net/pricing)). Approvals need it or a notify program.
 
 ## See it work
 
@@ -27,7 +27,7 @@ On Linux, queue `date` instead: `printf 'date\n' | pocket ask --item check --who
 
 The shortcut first, then an ask from notification to result, on an iPhone.
 
-<img src="assets/shortcut-card-light.png#gh-light-mode-only" alt="The Pocket shortcut's tile, and its card: read the entry over SSH, choose Go, Skip or Full command, send it, show the result." width="360"><img src="assets/shortcut-card-dark.png#gh-dark-mode-only" alt="The Pocket shortcut's tile, and its card: read the entry over SSH, choose Go, Skip or Full command, send it, show the result." width="360">
+<a href="https://jerryboonstra.com/readme/pocket/shortcut-card-light-v1.png#gh-light-mode-only"><img src="https://jerryboonstra.com/readme/pocket/shortcut-card-light-v1.png" alt="The Pocket shortcut's tile, and its card: read the entry over SSH, choose Go, Skip or Full command, send it, show the result." width="360"></a><a href="https://jerryboonstra.com/readme/pocket/shortcut-card-dark-v1.png#gh-dark-mode-only"><img src="https://jerryboonstra.com/readme/pocket/shortcut-card-dark-v1.png" alt="The Pocket shortcut's tile, and its card: read the entry over SSH, choose Go, Skip or Full command, send it, show the result." width="360"></a>
 
 <blockquote><sub>A drawing of a one-computer shortcut, not a capture. The wording on your device may differ.</sub></blockquote>
 
@@ -35,15 +35,15 @@ The shortcut first, then an ask from notification to result, on an iPhone.
 
 <table>
 <tr>
-<td width="50%" valign="middle"><b>1. The notification arrives.</b><br><img src="assets/push-banner.png" alt="Notification banner: migrate a shop database, and why." width="323"><blockquote><sub>Banner only. →</sub></blockquote></td>
-<td width="50%" valign="middle"><b>2. Opened, it has a link to the shortcut.</b><br><img src="assets/push-opened.png" alt="The opened message, with an Open in Pocket link." width="325"><blockquote><sub>Message only.<br><b>Skip this screen:</b> turn on Auto-open URLs in the Pushover app (Settings → Advanced settings → URL Settings). A tap on the notification then runs the shortcut. ↙︎</sub></blockquote></td>
+<td width="50%" valign="middle"><b>1. The notification arrives.</b><br><img src="https://jerryboonstra.com/readme/pocket/push-banner-v1.png" alt="Notification banner: migrate a shop database, and why." width="323"><blockquote><sub>Banner only. →</sub></blockquote></td>
+<td width="50%" valign="middle"><b>2. Opened, it has a link to the shortcut.</b><br><img src="https://jerryboonstra.com/readme/pocket/push-opened-v1.png" alt="The opened message, with an Open in Pocket link." width="325"><blockquote><sub>Message only.<br><b>Skip this screen:</b> turn on Auto-open URLs in the Pushover app (Settings → Advanced settings → URL Settings). A tap on the notification then runs the shortcut. ↙︎</sub></blockquote></td>
 </tr>
 <tr>
-<td valign="middle"><b>3. What and why. Read the command under Full command.</b><br><img src="assets/push-menu.png" alt="The card, with Go, Skip and Full command." width="326"><blockquote><sub>Go, Skip or Full command. →</sub></blockquote></td>
-<td valign="middle"><b>4. Full command shows it whole.</b><br><img src="assets/push-full.png" alt="Full command view: who asked, and every line." width="340"><blockquote><sub>Every line, and what uses the network. ↙︎</sub></blockquote></td>
+<td valign="middle"><b>3. What and why. Read the command under Full command.</b><br><img src="https://jerryboonstra.com/readme/pocket/push-menu-v1.png" alt="The card, with Go, Skip and Full command." width="326"><blockquote><sub>Go, Skip or Full command. →</sub></blockquote></td>
+<td valign="middle"><b>4. Full command shows it whole.</b><br><img src="https://jerryboonstra.com/readme/pocket/push-full-v1.png" alt="Full command view: who asked, and every line." width="340"><blockquote><sub>Every line, and what uses the network. ↙︎</sub></blockquote></td>
 </tr>
 <tr>
-<td valign="middle"><b>5. After Go: exit 0, with the output.</b><br><img src="assets/push-result.png" alt="Result: ran (exit 0), and the order counts." width="326"><blockquote><sub>The result.</sub></blockquote></td>
+<td valign="middle"><b>5. After Go: exit 0, with the output.</b><br><img src="https://jerryboonstra.com/readme/pocket/push-result-v1.png" alt="Result: ran (exit 0), and the order counts." width="326"><blockquote><sub>The result.</sub></blockquote></td>
 </tr>
 </table>
 
@@ -131,13 +131,13 @@ What changed: [CHANGELOG.md](CHANGELOG.md), newest first.
 
 <p>
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/built-with-cat-herder-dark.svg">
-  <img src="assets/built-with-cat-herder-light.svg" alt="Built with Cat Herder" width="148" height="48">
+  <source media="(prefers-color-scheme: dark)" srcset="https://jerryboonstra.com/readme/pocket/built-with-cat-herder-dark-v1.svg">
+  <img src="https://jerryboonstra.com/readme/pocket/built-with-cat-herder-light-v1.svg" alt="Built with Cat Herder" width="148" height="48">
 </picture>
 <a href="https://github.com/jerrydboonstra/imagegen">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/jerrydboonstra/imagegen/imagegen-v0.3.0/docs/assets/built-with-imagegen-dark.svg">
-    <img src="https://raw.githubusercontent.com/jerrydboonstra/imagegen/imagegen-v0.3.0/docs/assets/built-with-imagegen-light.svg" alt="Logo made with imagegen" width="148" height="48">
+    <source media="(prefers-color-scheme: dark)" srcset="https://jerryboonstra.com/readme/imagegen/built-with-imagegen-dark-v1.svg">
+    <img src="https://jerryboonstra.com/readme/imagegen/built-with-imagegen-light-v1.svg" alt="Logo made with imagegen" width="148" height="48">
   </picture>
 </a>
 </p>
