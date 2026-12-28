@@ -84,8 +84,59 @@ ipad=$(section '## iPad' "$phone")
 for want in 'pocket key add' 'iCloud Sync' 'AirDrop' 'pocket shortcut make' 'pocket ask --item' 'notify_command'; do
   check "iPad section: names $want" "$(grep -q -F -e "$want" <<<"$ipad" && echo there)" there
 done
+# Check picture sources and picture links, including each candidate in a srcset.
+# A badge's link to a page or a license is a text link for this check.
+check "pictures: no relative or raw GitHub addresses" "$(python3 -I - "$readme" "$phone" <<'PY'
+from html.parser import HTMLParser
+import re, sys
+from urllib.parse import urlsplit
+
+bad = []
+def check(address, link=False):
+    url = urlsplit(address.strip())
+    if link and not url.path.lower().endswith((".png", ".svg", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".bmp", ".ico")):
+        return
+    if url.scheme not in ("http", "https") or not url.hostname or url.hostname == "raw.githubusercontent.com":
+        bad.append(address)
+
+class Pictures(HTMLParser):
+    def handle_starttag(self, tag, attrs):
+        for name, value in attrs:
+            value = value or ""
+            if (tag, name) == ("img", "src"):
+                check(value)
+            elif (tag, name) == ("source", "srcset"):
+                for candidate in value.split(","):
+                    check(candidate.split()[0] if candidate.strip() else "")
+            elif (tag, name) == ("a", "href"):
+                check(value, link=True)
+
+for page in sys.argv[1:]:
+    with open(page, encoding="utf-8") as f:
+        text = f.read()
+    Pictures().feed(text)
+    for address in re.findall(r"\]\(\s*<?([^\s)>]+)", text):
+        check(address, link=True)
+print(" ".join(bad) if bad else "none")
+PY
+)" none
+
+pictures=https://jerryboonstra.com/readme
+# Each theme link wraps its own image. Ignore the alt text and size for this comparison.
+linked_pair() {
+  local light="$pictures/pocket/$1-light-v1.png" dark="$pictures/pocket/$1-dark-v1.png"
+  local pair="<a href=\"$light#gh-light-mode-only\"><img src=\"$light\"></a><a href=\"$dark#gh-dark-mode-only\"><img src=\"$dark\"></a>"
+  sed -E 's/<img src="([^"]+)" [^>]*>/<img src="\1">/g' <<<"$2" | grep -c -x -F "$pair"
+}
+check "README: the logo links each theme to its own picture" "$(linked_pair logo "$(head -n 1 "$readme")")" 1
+check "README: the shortcut links each theme to its own picture" "$(linked_pair shortcut-card "$(section '### What it looks like')")" 1
+check "phone: the shortcut links each theme to its own picture" "$(linked_pair shortcut-card "$(cat "$phone")")" 1
+
 # the "What it looks like" grid: one picture per step, in order, Full command's own view among them, none called old
-check "grid: the five captures, in step order" "$(grep -o -E 'assets/push-[a-z]+\.png' "$readme" | sed 's/.*push-//; s/\.png$//' | tr '\n' ' ')" "banner opened menu full result "
+grid=$(section '### What it looks like' | sed -n '/^<table>$/,/^<\/table>$/p')
+captures=$(grep -o -E '<img src="[^"]+"' <<<"$grid" | cut -d '"' -f 2)
+expected=$(printf '%s\n' "$pictures"/pocket/push-{banner,opened,menu,full,result}-v1.png)
+check "grid: the five captures, in step order" "$captures" "$expected"
 check "grid: no picture is called an older capture" "$(grep -c -i -E 'older (capture|dialog)' "$readme")" 0
 # the grid's columns are equal: the first row's cells set them, so no long caption squashes the other column
 check "grid: each cell of the first row takes half the width" "$(grep -c -E '^<td width="50%" valign="middle"><b>[12]\.' "$readme")" 2
@@ -113,9 +164,12 @@ check "license: its line holds no changelog link" "$(grep -F 'Apache-2.0. See [L
 check "license: the page's last line of text, above the tile, is the changelog link" "$(grep -v -E '^ *<|^$' "$readme" | tail -n 1 | grep -c -F '](CHANGELOG.md)')" 1
 # the imagegen credit is its tile at the foot, in both themes, beside Cat Herder's (the owner's words on the item)
 foot=$(section '## License')
-tile=https://raw.githubusercontent.com/jerrydboonstra/imagegen/imagegen-v0.3.0/docs/assets/built-with-imagegen
-check "tile: the dark version follows the theme" "$(grep -c -F "srcset=\"$tile-dark.svg\"" <<<"$foot")" 1
-check "tile: the light version is the fallback, with its alt text and size" "$(grep -c -F "<img src=\"$tile-light.svg\" alt=\"Logo made with imagegen\" width=\"148\" height=\"48\">" <<<"$foot")" 1
+cat_tile=$pictures/pocket/built-with-cat-herder
+check "Cat Herder tile: the dark version follows the theme" "$(grep -c -F "srcset=\"$cat_tile-dark-v1.svg\"" <<<"$foot")" 1
+check "Cat Herder tile: the light version is the fallback, with its alt text and size" "$(grep -c -F "<img src=\"$cat_tile-light-v1.svg\" alt=\"Built with Cat Herder\" width=\"148\" height=\"48\">" <<<"$foot")" 1
+tile=$pictures/imagegen/built-with-imagegen
+check "tile: the dark version follows the theme" "$(grep -c -F "srcset=\"$tile-dark-v1.svg\"" <<<"$foot")" 1
+check "tile: the light version is the fallback, with its alt text and size" "$(grep -c -F "<img src=\"$tile-light-v1.svg\" alt=\"Logo made with imagegen\" width=\"148\" height=\"48\">" <<<"$foot")" 1
 check "tile: it links to imagegen" "$(grep -c -F '<a href="https://github.com/jerrydboonstra/imagegen">' <<<"$foot")" 1
 check "tile: it shares a paragraph with the Cat Herder tile" "$(awk '/^<p>$/ { p = 1; c = i = 0 } p && /built-with-cat-herder-light/ { c = 1 } p && /built-with-imagegen-light/ { i = 1 } /^<\/p>$/ { if (p && c && i) n++; p = 0 } END { print n + 0 }' <<<"$foot")" 1
 check "tile: it replaces the sentence's credit" "$(grep -c -F 'drawn with imagegen' "$readme")" 0
@@ -160,7 +214,22 @@ check "codeql: its job runs only on the published repo" "$(grep -c -F "if: githu
 check "codeql: it scans the Actions workflows" "$(grep -E -c '^ *language: .*actions' "$q" 2>/dev/null)" 1
 
 # the front page: under 9,500 characters, its eight parts in order, and CHANGELOG.md linked once, at the bottom
-check "front page: under 9,500 characters" "$(python3 -I -c 'import sys; n = len(open(sys.argv[1], encoding="utf-8").read()); print("under" if n < 9500 else n)' "$readme")" under
+# Count Pocket pictures as local paths, with the theme ending once on the image.
+# All other text, including the imagegen addresses, counts as written.
+size=$(python3 -I - "$readme" <<'PY'
+import re, sys
+
+with open(sys.argv[1], encoding="utf-8") as f:
+    text = f.read()
+text = re.sub(r'<a href="([^"#]+)(#gh-(?:light|dark)-mode-only)"><img src="\1"([^>]*)></a>',
+              r'<img src="\1\2"\3>', text)
+text = re.sub(r'(<img\b[^>]*?\s+src="|<source\b[^>]*?\s+srcset=")'
+              r'https://jerryboonstra\.com/readme/pocket/([^/"?#]+)-v[0-9]+(\.[a-zA-Z0-9]+)(?=["#])',
+              r'\1assets/\2\3', text)
+print(len(text))
+PY
+)
+check "front page: under 9,500 characters ($size counted)" "$([ "$size" -lt 9500 ] && echo under)" under
 check "front page: its parts in order" "$(grep -E '^##? ' "$readme" | tr '\n' '|')" \
   "# pocket|## See it work|## Built on Shortcuts|## Why it's safe|## Reaching your computer|## Install|## More|## The name|## License|"
 # links are counted, not lines: two on one line count two
