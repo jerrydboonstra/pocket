@@ -35,15 +35,15 @@ The shortcut first, then an ask from notification to result, on an iPhone.
 
 <table>
 <tr>
-<td width="50%" valign="middle"><b>1. The notification arrives.</b><br><img src="assets/push-banner.png" alt="Notification banner: prints today's date, and why." width="340"><blockquote><sub>Banner only. →</sub></blockquote></td>
-<td width="50%" valign="middle"><b>2. Opened, it has a link to the shortcut.</b><br><img src="assets/push-opened.png" alt="The opened message, with an Open in Pocket link." width="340"><blockquote><sub>Message only.<br><b>Skip this screen:</b> turn on Auto-open URLs in the Pushover app (Settings → Advanced settings → URL Settings). A tap on the notification then runs the shortcut. ↙︎</sub></blockquote></td>
+<td width="50%" valign="middle"><b>1. The notification arrives.</b><br><img src="assets/push-banner.png" alt="Notification banner: migrate a shop database, and why." width="323"><blockquote><sub>Banner only. →</sub></blockquote></td>
+<td width="50%" valign="middle"><b>2. Opened, it has a link to the shortcut.</b><br><img src="assets/push-opened.png" alt="The opened message, with an Open in Pocket link." width="325"><blockquote><sub>Message only.<br><b>Skip this screen:</b> turn on Auto-open URLs in the Pushover app (Settings → Advanced settings → URL Settings). A tap on the notification then runs the shortcut. ↙︎</sub></blockquote></td>
 </tr>
 <tr>
-<td valign="middle"><b>3. What and why. Read the command under Full command.</b><br><img src="assets/push-menu.png" alt="The card, with Go, Skip and Full command." width="340"><blockquote><sub>Go, Skip or Full command. →</sub></blockquote></td>
-<td valign="middle"><b>4. Full command shows it whole.</b><br><img src="assets/push-full.png" alt="Full command view: who asked, and date." width="340"><blockquote><sub>Here the command is <code>date</code>. ↙︎</sub></blockquote></td>
+<td valign="middle"><b>3. What and why. Read the command under Full command.</b><br><img src="assets/push-menu.png" alt="The card, with Go, Skip and Full command." width="326"><blockquote><sub>Go, Skip or Full command. →</sub></blockquote></td>
+<td valign="middle"><b>4. Full command shows it whole.</b><br><img src="assets/push-full.png" alt="Full command view: who asked, and every line." width="340"><blockquote><sub>Every line, and what uses the network. ↙︎</sub></blockquote></td>
 </tr>
 <tr>
-<td colspan="2" align="center" valign="middle"><b>5. After Go: exit 0, with the output.</b><br><img src="assets/push-result.png" alt="Result: ran (exit 0), and the date." width="340"><blockquote><sub>The result.</sub></blockquote></td>
+<td valign="middle"><b>5. After Go: exit 0, with the output.</b><br><img src="assets/push-result.png" alt="Result: ran (exit 0), and the order counts." width="326"><blockquote><sub>The result.</sub></blockquote></td>
 </tr>
 </table>
 
