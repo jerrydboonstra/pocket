@@ -6,7 +6,7 @@
 
 Run a terminal command on your own computer by approving it from your iPhone or iPad.
 
-A script or an agent queues a command with `pocket ask`. You read the ask on the device and tap Go or Skip, and the session can wait for the result. The device reaches the computer over ssh, with a key that can only run pocket's own verbs.
+A script or an agent queues a command with `pocket ask`. You read the ask on the device and tap Go or Skip, and the session can wait for the result. The device reaches the computer over ssh, at home or [away](#reaching-your-computer), with a key that can only run pocket's own verbs.
 
 **Your phone approves; it can never send a command. [Why it's safe ↓](#why-its-safe)**
 
@@ -80,7 +80,7 @@ Full list, by permission mode: [Where this holds](docs/where-this-holds.md).
 
 ## Reaching your computer
 
-**The device reaches the computer's ssh server on port 22.** Never forward that port on your router: connect [away from home](docs/install.md#on-the-go) over a private network, and see [the Mac's settings](docs/install.md#set-up-your-mac).
+**It gets really useful away from home.** Put your computer and phone on [Tailscale](https://tailscale.com), or any private network, and approve from anywhere: [how to set it up](docs/install.md#on-the-go). Never forward ssh's port 22 on your router. [Mac settings](docs/install.md#set-up-your-mac).
 
 ## Install
 
