@@ -3,7 +3,7 @@
 imagegen drew every Pocket logo and mark here; the cut-out to transparency, and the joining of `logo-flat.png` from two drawings, were done by script. The shortcut's tile, its caption and its card are drawn in HTML and CSS. The Pushover logo is Pushover's own file.
 
 - `logo.png`: the pocket logo, a slim phone with a check in a softly bulging blue pocket, 1024x1024, transparent. One file serves light and dark pages, since its cream rim holds it on both. [Recipe](recipes/logo.md).
-- `logo-light.png`, `logo-dark.png`: the README's header pair, cropped to the mark (708x986), transparent; the light one has a deep blue rim. Recipes: [light](recipes/logo-light.md), [dark](recipes/logo-dark.md).
+- `logo-light.png`, `logo-dark.png`: the README's header pair, cropped to the mark and sized to 312x434 (3x the width the README shows), transparent; the light one has a deep blue rim. Recipes: [light](recipes/logo-light.md), [dark](recipes/logo-dark.md).
 - `logo-flat.png`: the earlier flat logo, kept on file, 1024x1024, transparent. [Recipe](recipes/logo-flat.md).
 - `shortcut-icon.png`: the light logo on white, 1024x1024, opaque, for the shortcut's Home Screen icon; `pocket shortcut make` copies it out as `Pocket-icon.png`. [Recipe](recipes/shortcut-icon.md).
 - `favicon-32.png`, `favicon-16.png`: the logo scaled to 32 and 16 px, with a clear 1 px border. Recipes: [32](recipes/favicon-32.md), [16](recipes/favicon-16.md).
