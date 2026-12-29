@@ -49,6 +49,6 @@ door_setup "$T/door"
 for word in version --version; do
   SSH_ORIGINAL_COMMAND=$word "$pocket" --door > "$T/out" 2> "$T/err"
   check "phone: $word is refused" "$? $(cat "$T/out")" "2 "
-  check "phone: $word gets the list of verbs" "$(tail -n 1 "$T/err")" "verbs: on off state show card full hash text run skip copy"
+  check "phone: $word gets the list of verbs" "$(tail -n 1 "$T/err")" "verbs: on off state show card full hash text run skip copy lob"
 done
 exit $fail

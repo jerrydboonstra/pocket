@@ -8,6 +8,9 @@ set -u
 export POCKET_NOTIFY=none
 here=$(cd "$(dirname "$0")" && pwd)
 pocket=$here/../bin/pocket
+# shellcheck source=tests/helpers/assembled.bash
+. "$here/helpers/assembled.bash"
+src=$(assembled_pocket "$pocket") || exit 1   # the whole source, for the checks that read its text
 T=$(mktemp -d /tmp/pocket.XXXXXX)
 trap 'jobs -p | xargs kill 2>/dev/null; rm -rf "$T"' EXIT
 export POCKET_STATE_DIR=$T/state POCKET_KILL_GRACE=1
@@ -30,7 +33,8 @@ age() {  # id seconds: make the entry that many seconds older
   chmod 600 "$meta"; sed "s/^created .*/created $(( created - $2 ))/" "$meta" > "$meta.new" && cat "$meta.new" > "$meta"; rm -f "$meta.new"
 }
 # an entry edited on disk, with the fingerprint written to match (as in test-run.sh), so a tap reaches the run's own checks
-refp() { chmod u+w "$T/state/run/$1.meta"; { printf 'text %s\n' "$({ shasum -a 256 2>/dev/null || sha256sum; } < "$T/state/run/$1.cmd" | cut -d' ' -f1)"; sed 1d "$T/state/run/$1.meta"; } > "$T/meta.refp"; cat "$T/meta.refp" > "$T/state/run/$1.meta"; }
+# shellcheck source=tests/helpers/refp.bash
+. "$here/helpers/refp.bash"
 LOG=$T/state/taps.log
 lines() { if [ -f "$LOG" ]; then wc -l < "$LOG" | tr -d ' '; else echo 0; fi; }
 last() { tail -n 1 "$LOG" 2>/dev/null; }
@@ -207,7 +211,7 @@ chmod 600 "$LOG"
 notmine() (
   STATE_DIR=$T/notmine RUN_DIR=$T/notmine/run TAP_LOG=$T/notmine/taps.log
   rm -rf "$STATE_DIR"; mkdir -p "$STATE_DIR"; printf 'an old line\n' > "$TAP_LOG"
-  eval "$(sed -n '/^# ---- the tap log/,/^# log \[n\]/p' "$pocket")"
+  eval "$(sed -n '/^# ---- the tap log/,/^# log \[n\]/p' "$src")"
   test() { if [ "$1" = -O ]; then return 1; fi; builtin test "$@"; }
   tap_verb=on tap_word=on SSH_CLIENT="$ADDR 50022 22" tap_log_write 0 > /dev/null 2>&1
   cat "$TAP_LOG"
@@ -286,7 +290,7 @@ done
 # a full disk: the file can be opened but not written. A file-size limit of 0 does the same, and the old status must stay.
 full_disk() (
   RUN_DIR=$T/full; mkdir -p "$RUN_DIR"; echo pending > "$RUN_DIR/0badc0de.status"
-  eval "$(sed -n '/^save_status() {/,/^}/p' "$pocket")"
+  eval "$(sed -n '/^save_status() {/,/^}/p' "$src")"
   trap '' XFSZ; ulimit -f 0
   save_status 0badc0de skipped 2>/dev/null; echo "$?:$(cat "$RUN_DIR/0badc0de.status"):$(ls "$RUN_DIR" | wc -l | tr -d ' ')"
 )
@@ -315,7 +319,7 @@ rm -f "$LOG"; mv "$T/saved.log" "$LOG"
 log_unwritten() (  # [earlier]: with it, a write failed before the log's turn
   STATE_DIR=$T/unwritten RUN_DIR=$T/unwritten/run TAP_LOG=$T/unwritten/taps.log
   rm -rf "$STATE_DIR"; mkdir -p "$STATE_DIR"; ( umask 077; : > "$TAP_LOG" )
-  eval "$(sed -n '/^flush_unread() /p; /^# ---- the tap log/,/^# log \[n\]/p' "$pocket")"
+  eval "$(sed -n '/^flush_unread() /p; /^# ---- the tap log/,/^# log \[n\]/p' "$src")"
   trap '' XFSZ; ulimit -f 0
   [ -z "${1-}" ] || echo "12 34 x" 2>/dev/null > "$STATE_DIR/earlier"
   tap_verb=on tap_word=on SSH_CLIENT="$ADDR 50022 22"
@@ -333,7 +337,7 @@ rolls_away() (
   rm -rf "$STATE_DIR"; mkdir -p "$STATE_DIR"; printf 'line 1\nline 2\n' > "$TAP_LOG"
   old=$STATE_DIR/taps-rolled-2026-01-01T000000Z.log new=$2
   [ "$1" = none ] || printf 'an older line\n' > "$old"
-  eval "$(sed -n '/^# ---- the tap log/,/^# ---- key add/p' "$pocket")"
+  eval "$(sed -n '/^# ---- the tap log/,/^# ---- key add/p' "$src")"
   : > "$T/rolls.armed"   # a file: the looks may run in a subshell, where a variable would be lost
   plain_file() {
     if [ -e "$T/rolls.armed" ] && [ "$1" = "$TAP_LOG" ]; then
@@ -629,7 +633,7 @@ free_locks
 gap() (
   STATE_DIR=$T/gap RUN_DIR=$T/gap/run TAP_LOG=$T/gap/taps.log
   rm -rf "$STATE_DIR"; mkdir -p "$STATE_DIR"; printf 'an old line\n' > "$TAP_LOG"
-  eval "$(sed -n '/^# ---- the tap log/,/^# log \[n\]/p' "$pocket")"
+  eval "$(sed -n '/^# ---- the tap log/,/^# log \[n\]/p' "$src")"
   other=${1-}
   plain_file() {   # another tap rolls the log away just as this one looks
     local r

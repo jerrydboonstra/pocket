@@ -27,7 +27,8 @@ age() {  # id seconds: make the entry that many seconds older
   chmod 600 "$meta"; sed "s/^created .*/created $(( created - $2 ))/" "$meta" > "$meta.new" && cat "$meta.new" > "$meta"; rm -f "$meta.new"
 }
 # an entry edited on disk, with the fingerprint written to match (as in test-run.sh), so a tap reaches the run's own checks
-refp() { chmod u+w "$T/state/run/$1.meta"; { printf 'text %s\n' "$({ shasum -a 256 2>/dev/null || sha256sum; } < "$T/state/run/$1.cmd" | cut -d' ' -f1)"; sed 1d "$T/state/run/$1.meta"; } > "$T/meta.refp"; cat "$T/meta.refp" > "$T/state/run/$1.meta"; }
+# shellcheck source=tests/helpers/refp.bash
+. "$here/helpers/refp.bash"
 now_ms() { python3 -c 'import time; print(int(time.time() * 1000))'; }
 snapshot() {  # what a wait must leave alone: the entry's files and the status file's time
   local suffix

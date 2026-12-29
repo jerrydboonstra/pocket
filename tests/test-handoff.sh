@@ -24,7 +24,8 @@ st() { cat "$T/state/run/$1.status" 2>/dev/null; }
 sha() { if command -v shasum >/dev/null 2>&1; then shasum -a 256 | cut -d' ' -f1; else sha256sum | cut -d' ' -f1; fi; }
 count() { local f n=0; for f in "$@"; do [ -e "$f" ] && n=$((n + 1)); done; echo "$n"; }   # files a glob matches
 # an entry edited on disk, with the fingerprint written to match: so a check after the fingerprint's own is tested alone
-refp() { chmod u+w "$T/state/run/$1.meta"; { printf 'text %s\n' "$({ shasum -a 256 2>/dev/null || sha256sum; } < "$T/state/run/$1.cmd" | cut -d' ' -f1)"; sed 1d "$T/state/run/$1.meta"; } > "$T/meta.refp"; cat "$T/meta.refp" > "$T/state/run/$1.meta"; }
+# shellcheck source=tests/helpers/refp.bash
+. "$here/helpers/refp.bash"
 ranfiles() { count "$T"/ran/*; }
 OLD_SHORTCUT='This needs the current Pocket Shortcut: update it (see docs/phone.md, Replacing a shortcut).'
 report() { # name, command, handled wording; reports are stdout, while copy refusals stay stderr and exit 2

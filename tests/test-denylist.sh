@@ -10,6 +10,9 @@ set -u
 export POCKET_NOTIFY=none
 here=$(cd "$(dirname "$0")" && pwd)
 pocket=${POCKET_UNDER_TEST:-$here/../bin/pocket}
+# shellcheck source=tests/helpers/assembled.bash
+. "$here/helpers/assembled.bash"
+src=$(assembled_pocket "$pocket") || exit 1   # the whole source, for the checks that read its text
 T=$(mktemp -d /tmp/pocket.XXXXXX); trap 'rm -rf "$T"' EXIT
 export POCKET_STATE_DIR=$T/state
 export POCKET_LIB=$here/../lib POCKET_CONFIG=$T/no-config POCKET_DENY=$T/no-deny   # the repo's lib; no config or deny file of your own
@@ -555,13 +558,14 @@ while IFS= read -r p; do
   case $p in *':*') hit=${p%:\*} ;; *'*') hit=${p%\*} ;; *) hit=$p ;; esac
   out=$(printf 'timeout 5 %s' "$hit" | "$pocket" ask --item deny-item --who test:asker --why testing 2>&1)
   check "behind timeout 5, [$hit] gives a deny list reason" "$(grep -c '^refused: global deny list: ' <<<"$out")" 1
-done < <(sed -n '/^GLOBAL_DENY=(/,/^)/p' "$pocket" | sed -n "s/^  '\(.*\)'\$/\1/p")
+done < <(sed -n '/^GLOBAL_DENY=(/,/^)/p' "$src" | sed -n "s/^  '\(.*\)'\$/\1/p")
 check "nothing a refused ask named ran" "$(ranfiles)" 0
 
 # the run-time recheck: an entry edited on disk after ask, run with the new text's hash, so the hash check passes
 # and the list is what refuses it
 # an entry edited on disk, with the fingerprint written to match: so a check after the fingerprint's own is tested alone
-refp() { chmod u+w "$T/state/run/$1.meta"; { printf 'text %s\n' "$({ shasum -a 256 2>/dev/null || sha256sum; } < "$T/state/run/$1.cmd" | cut -d' ' -f1)"; sed 1d "$T/state/run/$1.meta"; } > "$T/meta.refp"; cat "$T/meta.refp" > "$T/state/run/$1.meta"; }
+# shellcheck source=tests/helpers/refp.bash
+. "$here/helpers/refp.bash"
 recheck() {  # reason, text
   local id h out want before
   id=$(printf 'touch %s/ran/recheck\n' "$T" | "$pocket" ask --item deny-item --who test:asker --why testing)
@@ -625,7 +629,7 @@ elif ! command -v jq >/dev/null; then
 elif ! want=$(jq -r '.permissions.deny[] | select(startswith("Bash(") and endswith(")")) | .[5:-1]' "$settings" 2>&1); then
   echo "FAIL drift check: could not read $settings: $want"; fail=1
 else
-  have=$(sed -n '/^GLOBAL_DENY=(/,/^)/p' "$pocket" | sed -n "s/^  '\(.*\)'\$/\1/p")
+  have=$(sed -n '/^GLOBAL_DENY=(/,/^)/p' "$src" | sed -n "s/^  '\(.*\)'\$/\1/p")
   check "the script's deny list has entries" "$([ -n "$have" ] && echo yes || echo no)" yes
   check "the script's deny list is the settings file's Bash entries" "$have" "$want"
 fi

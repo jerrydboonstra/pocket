@@ -21,7 +21,8 @@ tap() { SSH_ORIGINAL_COMMAND=$1 SSH_CONNECTION="1.2.3.4 5 6.7.8.9 22" "$pocket" 
 ask() { printf '%s' "$1" | "$pocket" ask --item footer-item --who test:asker --why "asker words" --does "footer test"; }
 handoff() { printf '%s' "$1" | "$pocket" ask --item footer-item --who test:asker --why "asker words" --does "footer test" --handoff; }
 # an entry edited on disk, with the fingerprint written to match (as in test-run.sh): for text ask itself refuses, like sudo
-refp() { chmod u+w "$T/state/run/$1.meta"; { printf 'text %s\n' "$({ shasum -a 256 2>/dev/null || sha256sum; } < "$T/state/run/$1.cmd" | cut -d' ' -f1)"; sed 1d "$T/state/run/$1.meta"; } > "$T/meta.refp"; cat "$T/meta.refp" > "$T/state/run/$1.meta"; }
+# shellcheck source=tests/helpers/refp.bash
+. "$here/helpers/refp.bash"
 edited() { local id; id=$(ask $'echo placeholder\n'); chmod u+w "$T/state/run/$id.cmd"; printf '%s' "$1" > "$T/state/run/$id.cmd"; refp "$id"; echo "$id"; }
 hashof() { "$pocket" show "$1" | head -1 | cut -d' ' -f2; }
 full() { tap "full $1"; }

@@ -52,19 +52,20 @@ The shortcut first, then an ask from notification to result, on an iPhone.
 **Shortcuts talks to your computer.**
 
 - **No copy and paste:** Run Script Over SSH.
-- **Fixed commands:** it sends only `card`, `hash`, `full`, `run`, `skip` or `copy`, with the entry id.
+- **Fixed commands:** it sends only `card`, `hash`, `full`, `run`, `skip` or `copy` with an id.
+- **Lob, a second shortcut:** sends text, or a screenshot's words, to your computer with `lob txt`. Off until you [turn it on](docs/phone.md#lob-send-text-to-your-computer).
 
 ## Why it's safe
 
 **The device's key opens only pocket, and pocket runs only what was queued on the computer.**
 
 - **One program:** the device's key is added with `restrict` and a forced command, so it opens `pocket` and no shell.
-- **A closed list:** door verbs need `--door` and a root-owned sshd ancestor. The device cannot queue; installed entry points use `bash -p`.
+- **A closed list:** door verbs need `--door` and a root-owned sshd ancestor. The device cannot queue.
 - **Your tap:** a command runs at most once, and only if it is still the text that was queued. It expires after 4 hours and stops after 120 s (`run_limit`), unless it detaches itself.
 - **A never-queue list:** some commands are refused even if you would approve them (listed in Reference).
 - **Handoffs:** pocket never runs a `pocket ask --handoff` command; the device's Copy sends `copy`, and you paste it in a terminal.
-- **No new port:** pocket starts no server; the device uses your ssh server.
-- **What leaves your computer:** `pocket push` and `notify=pushover` send the message text to Pushover's servers; pocket adds no command text. Pushes are not end-to-end encrypted today: the push service can read them. Encryption is on the [roadmap](docs/roadmap.md).
+- **Ports:** taps use ssh. Only `--send` starts a server, for up to 15 minutes.
+- **What leaves your computer:** `pocket push` and `notify=pushover` send text and links to Pushover. Pocket adds no command text. Pushes are not end-to-end encrypted today: the push service can read them. Encryption is on the [roadmap](docs/roadmap.md).
 
 **Who the tap guards against:** agents limited to exact `pocket ask` and `pocket result` calls. Only your tap runs queued commands.
 
@@ -106,8 +107,8 @@ make install
 
 **Then set up your phone.**
 
-1. **Make the shortcut:** `mkdir -p ~/.config/pocket`, list computers in `~/.config/pocket/hosts`. On a Mac, run `pocket shortcut make`, then AirDrop it.
-2. **Add the key:** Share Public Key in its SSH action, send it to each computer, `pocket key add` it.
+1. **Make the shortcut:** `mkdir -p ~/.config/pocket`, list computers in `~/.config/pocket/hosts`. On a Mac, run `pocket shortcut make` and AirDrop it, or set `send_address` and add `--send`.
+2. **Add the key:** Share/Copy Public Key in its SSH action, send it to each computer, `pocket key add` it.
 3. **Notifications:** set `notify=pushover` and the two commands that print your Pushover keys.
 
 ## More

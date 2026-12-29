@@ -7,7 +7,7 @@
 # values, as the words they hold, without a shell.
 #
 #   cfg_state_dir cfg_run_limit cfg_kill_grace cfg_notify cfg_notify_host cfg_notify_command cfg_scratch_prefixes
-#   cfg_shortcut_name cfg_attach_command cfg_attach_app cfg_handoff_app cfg_push_backend cfg_push_user_key_command cfg_push_app_token_command cfg_tell_command
+#   cfg_shortcut_name cfg_send_address cfg_read_before_go cfg_attach_command cfg_attach_app cfg_handoff_app cfg_push_backend cfg_push_user_key_command cfg_push_app_token_command cfg_tell_command cfg_tell_names cfg_lob cfg_lob_keep_days
 #   cfg_deny   the deny file's entries, in order (an array; read it as ${cfg_deny[@]+"${cfg_deny[@]}"})
 #
 # Precedence: built-in default < config file < environment. The one exception is tell_command: it is read only from
@@ -15,7 +15,7 @@
 # case; an empty value counts as unset. The PHONE_* names of the older phone script are read as aliases during 0.1.x, and
 # POCKET_* beats PHONE_*.
 
-_POCKET_KEYS="state_dir run_limit kill_grace notify notify_host notify_command scratch_prefixes shortcut_name attach_command attach_app handoff_app push_backend push_user_key_command push_app_token_command tell_command"
+_POCKET_KEYS="state_dir run_limit kill_grace notify notify_host notify_command scratch_prefixes shortcut_name send_address read_before_go attach_command attach_app handoff_app push_backend push_user_key_command push_app_token_command tell_command tell_names lob lob_keep_days"
 
 _pocket_warn() { printf 'pocket: %s\n' "$(printf '%s' "$1" | tr -d '[:cntrl:]')" >&2; }
 _pocket_bad() { printf 'pocket: bad config: %s\n' "$(printf '%s' "$1" | tr -d '[:cntrl:]')" >&2; return 2; }
@@ -101,6 +101,9 @@ _pocket_check_values() {
     [[ $value =~ ^[1-9][0-9]{0,8}$ ]] || { _pocket_bad "$key must be a positive whole number, not '$value'"; return 2; }
   done
   case $cfg_notify in none|command|pushover) ;; *) _pocket_bad "notify must be none, command or pushover, not '$cfg_notify'"; return 2 ;; esac
+  case $cfg_lob in on|off) ;; *) _pocket_bad "lob must be on or off, not '$cfg_lob'"; return 2 ;; esac
+  # a whole number from 1 to 365, by pattern before any arithmetic (014 would be octal)
+  [[ $cfg_lob_keep_days =~ ^[1-9][0-9]{0,2}$ ]] && [ "$cfg_lob_keep_days" -le 365 ] || { _pocket_bad "lob_keep_days must be a whole number from 1 to 365, not '$cfg_lob_keep_days'"; return 2; }
   case $cfg_push_backend in pushover|none) ;; *) _pocket_bad "push_backend must be pushover or none, not '$cfg_push_backend'"; return 2 ;; esac
   # a key command's words are run as they are, without a shell. Its value is never repeated: a key pasted there stays out of the output
   for key in push_user_key_command push_app_token_command; do
@@ -135,6 +138,7 @@ _pocket_check_values() {
     case /$rest in *//*|*/./*|*/../*) _pocket_bad "scratch_prefixes: '$p' has an empty, . or .. part"; return 2 ;; esac
   done
   [[ $cfg_shortcut_name =~ ^[A-Za-z0-9\ _-]+$ ]] || { _pocket_bad "shortcut_name may hold letters, digits, space, _ and - only"; return 2; }
+  case $cfg_read_before_go in on|off) ;; *) _pocket_bad "read_before_go must be on or off"; return 2 ;; esac
   for key in attach_command attach_app handoff_app; do
     value=cfg_$key; value=${!value}
     case $value in ''|*[[:cntrl:]]*) _pocket_bad "$key must be nonempty with no control characters"; return 2 ;; esac
@@ -185,6 +189,9 @@ pocket_config_load() {
   cfg_notify_command=
   cfg_scratch_prefixes="/private/tmp/claude-$uid/ /tmp/claude-$uid/"
   cfg_shortcut_name=Pocket
+  # shellcheck disable=SC2034 # consumed by shortcut make only
+  cfg_send_address=
+  cfg_read_before_go=off
   # shellcheck disable=SC2034 # consumed by bin/pocket
   cfg_attach_command="tmux attach -t"
   cfg_attach_app=com.apple.Terminal
@@ -192,6 +199,12 @@ pocket_config_load() {
   cfg_handoff_app=com.crystalnix.ServerAuditor   # Termius on iPhone and iPad (App Store lookup id 549039908)
   cfg_push_backend=pushover
   cfg_tell_command=
+  # the pattern a --when-done name must match in full; empty is no check. Only `ask` reads it, and a pattern that isn't valid is
+  # refused there, never here: a typo must not stop every verb.
+  # shellcheck disable=SC2034 # read by ask in bin/pocket.d
+  cfg_tell_names=
+  cfg_lob=off
+  cfg_lob_keep_days=14
   # shellcheck disable=SC2034 # read by name in bin/pocket
   cfg_push_user_key_command=
   # shellcheck disable=SC2034 # read by name in bin/pocket

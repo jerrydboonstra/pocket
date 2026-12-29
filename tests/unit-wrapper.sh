@@ -47,7 +47,9 @@ rm "$H/.local/lib/config.sh"; rmdir "$H/.local/lib"
 # A standalone copy uses the account's install if present; a missing one names the account path.
 # where only reads state and all caller paths are confined to the scratch fixture.
 mkdir -p "$T/standalone/bin" "$T/other-home/.local/share/pocket/lib"
-cp "$root/bin/pocket" "$T/standalone/bin/pocket"
+# shellcheck source=tests/helpers/assembled.bash
+. "$here/helpers/assembled.bash"
+cp "$(assembled_pocket "$root/bin/pocket")" "$T/standalone/bin/pocket"
 printf '# unrelated library fixture, no pocket config loader\n' > "$T/other-home/.local/share/pocket/lib/config.sh"
 account_home=$(bash -c '. "$1"; _pocket_account_home' _ "$root/lib/config.sh")
 account_lib=$account_home/.local/share/pocket/lib/config.sh

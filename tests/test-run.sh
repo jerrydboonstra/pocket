@@ -8,6 +8,9 @@ set -u
 export POCKET_NOTIFY=none     # the tests never send a notification; test-notify.sh covers that with a stub
 here=$(cd "$(dirname "$0")" && pwd)
 pocket=$here/../bin/pocket
+# shellcheck source=tests/helpers/assembled.bash
+. "$here/helpers/assembled.bash"
+src=$(assembled_pocket "$pocket") || exit 1   # the whole source, for the checks that read its text
 T=$(mktemp -d /tmp/pocket.XXXXXX)
 # the escaped sleeper of the last test, if the script stops before it kills it
 trap '[ -s "$T/escaped.pid" ] && kill "$(cat "$T/escaped.pid")" 2>/dev/null; rm -rf "$T"' EXIT
@@ -24,7 +27,8 @@ tap() { SSH_ORIGINAL_COMMAND=$1 SSH_CONNECTION="1.2.3.4 5 6.7.8.9 22" "$pocket" 
 ask() { printf '%s' "$1" | "$pocket" ask --item run-item --who test:asker --why "${2:-testing}"; }   # prints the id
 hashof() { "$pocket" show "$1" | head -1 | cut -d' ' -f2; }
 # an entry edited on disk, with the fingerprint written to match: so a check after the fingerprint's own is tested alone
-refp() { chmod u+w "$T/state/run/$1.meta"; { printf 'text %s\n' "$({ shasum -a 256 2>/dev/null || sha256sum; } < "$T/state/run/$1.cmd" | cut -d' ' -f1)"; sed 1d "$T/state/run/$1.meta"; } > "$T/meta.refp"; cat "$T/meta.refp" > "$T/state/run/$1.meta"; }
+# shellcheck source=tests/helpers/refp.bash
+. "$here/helpers/refp.bash"
 ranfiles() { ls "$T/ran" | wc -l | tr -d ' '; }
 run_snapshot() {  # bytes, absence and the status mtime all stay unchanged when a stuck entry is read
   local suffix
@@ -332,7 +336,7 @@ for i in $(seq 60); do
   [ "$(wc -l < "$T/ran/race$i" | tr -d ' ')" = 1 ] || twice=$((twice + 1))
 done
 check "60 double taps each run once" "$twice" 0
-check "no lock is taken with mkdir" "$(grep -c -E 'mkdir[^#]*\.lock' "$pocket")" 0
+check "no lock is taken with mkdir" "$(grep -c -E 'mkdir[^#]*\.lock' "$src")" 0
 rm -f "$T"/ran/race*
 lid=$(ask "touch $T/ran/olderlock"); lh=$(hashof "$lid"); mkdir "$T/state/run/$lid.lock"
 report "an entry locked by an older phone (a .lock directory) reports the tap" "run $lid $lh" "$(handled 'this request was tapped')"
@@ -595,7 +599,7 @@ check "ask accepts U+FE0E and U+FE0F (text and emoji style), as in a warning sig
 check "ask accepts U+034E, U+17B6, U+180A, U+1810, U+FE10, U+FFFC and U+1D17B (next to the refused ranges)" "$(printf 'echo \315\216 \341\236\266 \341\240\212 \341\240\220 \357\270\220 \357\277\274 \360\235\205\273\n' | "$pocket" ask --item x --who test:asker --why z 2>&1 | grep -c -E '^[0-9a-f]{8}$')" 1
 # the one table of every refused code point, as ranges: each one in a range is refused, and the one on either side is not.
 # It asks hidden_chars itself, taken from the script, so that thousands of code points cost no pocket run each.
-eval "$(sed -n '/^hidden_chars() {/,/^}/p' "$pocket")"
+eval "$(sed -n '/^hidden_chars() {/,/^}/p' "$src")"
 u8() {  # code point; sets C to its UTF-8 bytes
   local f
   if (($1 < 0x80)); then printf -v f '\\x%02x' "$1"
@@ -844,7 +848,7 @@ out=$(PATH=$T/noln:$PATH replace "$y" "echo n" 2>&1); rc=$?
 check "a failed write: exit 2" "$rc" 2
 check "a failed write says the old one still waits" "$(head -1 <<<"$out")" "pocket: ask: could not write the entry; $y is not replaced and still waits"
 check "a failed write: nothing queued, the old one pending and unlocked" "$(entries) $(st "$y") $([ -e "$T/state/run/$y.lock" ] && echo locked || echo free)" "$count pending free"
-check "the verb lists name withdraw" "$("$pocket" nosuchverb 2>&1 | sed -n 2p)" "verbs: on off state ask withdraw show result log key shortcut where push version"
+check "the verb lists name withdraw" "$("$pocket" nosuchverb 2>&1 | sed -n 2p)" "verbs: on off state ask withdraw show result log key shortcut where push lob version"
 # Invoke the losing tap synchronously while replacement owns the lock but has not linked the new entry yet.
 # No scheduler timing or retry is involved: the ln fixture calls the tap before allowing replacement to continue.
 mkdir "$T/end-race"

@@ -187,28 +187,114 @@ nb_report=$here/../docs/neckbeard-report.md
 check "neckbeard: the report's header names the Pocket release tag and the neckbeard release that made it" "$(sed -n 3p "$nb_report" 2>/dev/null | grep -c -E '^`[0-9]{4}-[0-9]{2}-[0-9]{2}` · \[jerrydboonstra/pocket\]\(https://github\.com/jerrydboonstra/pocket\)( [0-9]+\.[0-9]+\.[0-9]+)? @ `v[0-9]+\.[0-9]+\.[0-9]+` · made by neckbeard [0-9]+\.[0-9]+\.[0-9]+$')" 1
 check "neckbeard: the badge file sits beside the report" "$([ -s "$here/../docs/neckbeard-badge.json" ] && echo there)" there
 check "neckbeard: the badge is the last in the row, the endpoint form, linked to the report" "$(grep -o -E '\[!\[[^]]*\]\([^)]*\)\]\([^)]*\)' <<<"$row" | tail -n 1)" '[![neckbeard report](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fjerrydboonstra%2Fpocket%2FHEAD%2Fdocs%2Fneckbeard-badge.json)](docs/neckbeard-report.md)'
-# every source link in the report opens a file this repo has, at a line that file has (the report links the published repo by its release tag)
-check "neckbeard: every source link in the report names a file and line this repo has" "$(python3 -I - "$here/.." "$nb_report" <<'PY'
+# The report rule, in one function that takes a root folder (VERSION, plugin/.claude-plugin/plugin.json, docs/neckbeard-report.md and the files it
+# links). The real report and every planted case below go through it. It prints `ok`, or one line: `<what>: <why>`, the what being `report`,
+# `version`, `plugin.json`, `tag` or `links`.
+nb_rule() {
+  python3 -I - "$1" <<'PY'
 import pathlib, re, sys
-root, report = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
-links = re.findall(r"\(https://github\.com/jerrydboonstra/pocket/blob/[^/)]+/([^)#]+)(?:#L(\d+))?\)", report.read_text(encoding="utf-8")) if report.exists() else []
-bad = [f"{path}:{line}" for path, line in links if not (root / path).is_file() or (line and int(line) > len((root / path).read_text(encoding="utf-8").splitlines()))]
-print(f"{len(links)} links, missing: {' '.join(sorted(set(bad)))}" if bad or not links else "all there")
+root = pathlib.Path(sys.argv[1])
+def read(path):
+    try:
+        return (root / path).read_text(encoding="utf-8")
+    except OSError:
+        return None
+def done(msg):
+    print(msg)
+    sys.exit(0)
+report, version, plugin = read("docs/neckbeard-report.md"), read("VERSION"), read("plugin/.claude-plugin/plugin.json")
+if report is None:
+    done("report: docs/neckbeard-report.md is missing")
+src = re.search(r"^- Version: (\S+) \(from plugin\.json\)$", report, re.M)
+head = report.split("\n")
+tag = re.search(r" @ `v([0-9][0-9.]*)` · made by neckbeard ", head[2] if len(head) > 2 else "")
+ver = (version or "").strip()
+plug = re.search(r'^ *"version": "([^"]*)"', plugin or "", re.M)
+def parts(s):  # numbers, not text: 1.1.10 is after 1.1.9
+    return tuple(map(int, s.split("."))) if re.fullmatch(r"\d+\.\d+\.\d+", s or "") else None
+s, v = parts(src and src.group(1)), parts(ver)
+if v is None:
+    done(f"version: VERSION holds {ver!r}, not a version number")
+if s is None:
+    done(f"version: the report names no usable source version ({src and src.group(1)})")
+# a point release keeps the minor release's report: the same major and minor as VERSION, and not newer
+if s[:2] != v[:2] or s > v:
+    done(f"version: the report's source version {src.group(1)} is not VERSION {ver}'s major and minor, or is newer than it")
+if not plug or plug.group(1) != ver:
+    done(f"plugin.json: its version {plug and plug.group(1)} is not VERSION {ver}")
+# the tag is the source version, or the next one while the report is made ahead of the version bump; it is compared with the source, not VERSION
+t = parts(tag and tag.group(1))
+if t is None or t != s and t not in ((s[0], s[1], s[2] + 1), (s[0], s[1] + 1, 0), (s[0] + 1, 0, 0)):
+    done(f"tag: the report's release tag {tag and tag.group(1)} is neither its source version {src.group(1)} nor the next one")
+# every link to the published repo (the bare repo link in the header is not one) is a blob link; when the report is current its lines are
+# checked against the tree, and when it is older (lines move) each carries the report's own tag and the plugin folder
+urls = re.findall(r"https://github\.com/jerrydboonstra/pocket/[^)\s]*", report)
+older = s != v
+bad = []
+for url in urls:
+    m = re.fullmatch(r"https://github\.com/jerrydboonstra/pocket/blob/([^/]+)/([^#]+)(?:#L(\d+))?", url)
+    if not m:
+        bad.append(url)
+    elif older:
+        if m.group(1) != "v" + tag.group(1) or not m.group(2).startswith("plugin/"):
+            bad.append(url)
+    elif not (root / m.group(2)).is_file() or (m.group(3) and int(m.group(3)) > len((root / m.group(2)).read_text(encoding="utf-8").splitlines())):
+        bad.append(url)
+done(f"links: {len(urls)} links, bad: {' '.join(sorted(set(bad)))}" if bad or not urls else "ok")
 PY
-)" "all there"
-# the report's source version is the one VERSION and plugin.json carry; its header's release tag is that version, or the next one while the
-# report is made ahead of the version bump (the release's freeze regenerates it after the bump, and then the two agree)
-nb_src=$(sed -n 's/^- Version: \([0-9][0-9.]*\) (from plugin\.json)$/\1/p' "$nb_report" 2>/dev/null)
-# shellcheck disable=SC2016 # the backticks are the text searched for
-nb_tag=$(sed -n '3s/.* @ `v\([0-9][0-9.]*\)` · made by neckbeard .*/\1/p' "$nb_report" 2>/dev/null)
-nb_ver=$(tr -d '[:space:]' <"$here/../VERSION")
-nb_plugin=$(sed -n 's/^ *"version": "\([^"]*\)".*/\1/p' "$here/../plugin/.claude-plugin/plugin.json")
-check "neckbeard: the report's source version equals VERSION and plugin.json" "$nb_src $nb_src" "$nb_ver $nb_plugin"
-if [ "$nb_tag" = "$nb_ver" ]; then
-  check "neckbeard: the report's release tag is VERSION" "$nb_tag" "$nb_ver"
-else
-  check "neckbeard: the report's release tag v$nb_tag is ahead of VERSION $nb_ver, as expected only before the version bump" "$(python3 -I -c 'import sys; t, v = (tuple(map(int, a.split("."))) for a in sys.argv[1:]); print("next" if t in ((v[0], v[1], v[2] + 1), (v[0], v[1] + 1, 0), (v[0] + 1, 0, 0)) else "not next")' "$nb_tag" "$nb_ver" 2>/dev/null)" next
-fi
+}
+check "neckbeard: the report follows the version and link rule" "$(nb_rule "$here/..")" ok
+# Planted cases: a scratch root holding the report and what it links. Each case sets the variables it changes, and names the first word of the
+# line it must print (`ok` for a report that passes). Each bad case has a good twin that differs only in the fault.
+nb_dir=$(mktemp -d "${TMPDIR:-/tmp}/pocket-nb.XXXXXX") || exit 1
+trap 'rm -rf "$nb_dir"' EXIT
+# shellcheck disable=SC2016 # the backticks are the text of the report's header
+nb_case() {  # <name> <first word wanted> [variable=value ...]
+  local name=$1 want=$2 kv out
+  shift 2
+  p_ver=1.1.1 p_plug=1.1.1 p_src=1.1.0 p_tag=1.1.0 p_link=AUTO p_link2=''
+  for kv in "$@"; do printf -v "${kv%%=*}" '%s' "${kv#*=}"; done
+  [ "$p_link" != AUTO ] || p_link="blob/v$p_tag/plugin/skills/pocket/SKILL.md#L3"
+  rm -rf "$nb_dir"; mkdir -p "$nb_dir/docs" "$nb_dir/plugin/.claude-plugin" "$nb_dir/plugin/skills/pocket"
+  printf '%s\n' "$p_ver" >"$nb_dir/VERSION"
+  printf '{\n  "name": "pocket",\n  "version": "%s"\n}\n' "$p_plug" >"$nb_dir/plugin/.claude-plugin/plugin.json"
+  printf 'one\ntwo\nthree\nfour\nfive\n' >"$nb_dir/plugin/skills/pocket/SKILL.md"
+  {
+    printf '# pocket\n\n`2026-12-23` · [jerrydboonstra/pocket](https://github.com/jerrydboonstra/pocket) @ `v%s` · made by neckbeard 2.0.7\n\n' "$p_tag"
+    printf -- '- Version: %s (from plugin.json)\n' "$p_src"
+    [ -z "$p_link" ] || printf -- '- [a](https://github.com/jerrydboonstra/pocket/%s)\n' "$p_link"
+    [ -z "$p_link2" ] || printf -- '- [b](https://github.com/jerrydboonstra/pocket/%s)\n' "$p_link2"
+  } >"$nb_dir/docs/neckbeard-report.md"
+  out=$(nb_rule "$nb_dir")
+  check "neckbeard rule: $name" "${out%%:*}" "$want"
+}
+nb_case "a point release keeps 1.1.0's report as it is" ok
+nb_case "an older report whose linked file has lost lines still passes" ok p_link=blob/v1.1.0/plugin/skills/pocket/SKILL.md#L99
+nb_case "an older report whose linked file is gone still passes" ok p_link=blob/v1.1.0/plugin/skills/pocket/GONE.md
+nb_case "a report made just before the bump (source 1.1.0, tag 1.1.1, VERSION 1.1.0) passes" ok p_ver=1.1.0 p_plug=1.1.0 p_tag=1.1.1
+nb_case "a report whose source is an older minor release fails" version p_ver=1.2.0 p_plug=1.2.0
+nb_case "a report from the same minor release, two patches back, passes" ok p_ver=1.1.9 p_plug=1.1.9
+nb_case "a report whose source is newer than VERSION fails" version p_ver=1.1.0 p_plug=1.1.0 p_src=1.1.1 p_tag=1.1.1
+nb_case "versions compare as numbers: source 1.1.9 under VERSION 1.1.10 passes" ok p_ver=1.1.10 p_plug=1.1.10 p_src=1.1.9 p_tag=1.1.9
+nb_case "versions compare as numbers: source 1.1.10 over VERSION 1.1.9 fails" version p_ver=1.1.9 p_plug=1.1.9 p_src=1.1.10 p_tag=1.1.10
+nb_case "the tag may be the next patch of the source, as numbers: 1.1.9 then 1.1.10" ok p_ver=1.1.9 p_plug=1.1.9 p_src=1.1.9 p_tag=1.1.10
+nb_case "the tag may be the next minor release of the source" ok p_ver=1.1.0 p_plug=1.1.0 p_src=1.1.0 p_tag=1.2.0
+nb_case "the tag may be the next major release of the source" ok p_ver=1.1.0 p_plug=1.1.0 p_src=1.1.0 p_tag=2.0.0
+nb_case "a tag that is neither the source nor its next fails" tag p_tag=1.1.5
+nb_case "a tag older than the source fails" tag p_tag=1.0.9
+nb_case "a header with no tag fails with a message, not an empty match" tag p_tag=''
+nb_case "plugin.json that differs from VERSION fails" plugin.json p_plug=1.1.0
+nb_case "no source version line fails with a message" version p_src=''
+nb_case "a source version that is not a number fails with a message" version p_src=1.x
+nb_case "an older report's link that names another tag fails" links p_link=blob/v1.0.0/plugin/skills/pocket/SKILL.md#L3
+nb_case "an older report's link without the plugin folder fails" links p_link=blob/v1.1.0/skills/pocket/SKILL.md#L3
+nb_case "an older report's link that is not a blob link fails" links p_link=tree/v1.1.0/plugin/skills/pocket
+nb_case "a bad link beside a good one is not skipped" links p_link2=issues/3
+nb_case "an older report with no links fails" links p_link=''
+nb_case "a current report (source is VERSION) that links a missing file fails" links p_ver=1.1.0 p_plug=1.1.0 p_link=blob/v1.1.0/plugin/skills/pocket/GONE.md
+nb_case "a current report that links a line the file lacks fails" links p_ver=1.1.0 p_plug=1.1.0 p_link=blob/v1.1.0/plugin/skills/pocket/SKILL.md#L99
+nb_case "a current report whose links are there passes" ok p_ver=1.1.0 p_plug=1.1.0
+nb_case "a current report with no links fails" links p_ver=1.1.0 p_plug=1.1.0 p_link=''
 q=$here/../.github/workflows/codeql.yml
 check "codeql: its job runs only on the published repo" "$(grep -c -F "if: github.repository == 'jerrydboonstra/pocket'" "$q" 2>/dev/null)" 1
 check "codeql: it scans the Actions workflows" "$(grep -E -c '^ *language: .*actions' "$q" 2>/dev/null)" 1
@@ -349,11 +435,72 @@ for page in README.md docs/install.md docs/phone.md; do
   steps=$(cat "$f"); [ "$page" = README.md ] && steps=$(section '## Install')   # the front page says what the shortcut does above Install
   make_at=$(line_of 'pocket shortcut make' "$steps")
   key_at=$(line_of 'pocket key add' "$steps")
-  share_at=$(line_of 'Share Public Key' "$steps")
+  key_label='Share Public Key'
+  [ "$page" = README.md ] && key_label='Share/Copy Public Key'
+  share_at=$(line_of "$key_label" "$steps")
   check "$page: the key is added after the shortcut is made" "$([ -n "$make_at" ] && [ -n "$key_at" ] && [ "$make_at" -lt "$key_at" ] && echo after)" after
   check "$page: where to see the key comes after the shortcut is made" "$([ -n "$make_at" ] && [ -n "$share_at" ] && [ "$make_at" -lt "$share_at" ] && echo after)" after
-  check "$page: it says where the device shows its key, once" "$(grep -o -F 'Share Public Key' "$f" | wc -l | tr -d ' ')" 1
+  check "$page: it says where the device shows its key, once" "$(grep -o -F "$key_label" "$f" | wc -l | tr -d ' ')" 1
+  check "$page: it names Copy Public Key" "$(grep -c -F 'Copy Public Key' "$f")" 1
 done
 check "README.md: the key step sends the key to each computer" "$(section '## Install' | grep -F 'pocket key add' | grep -c -F 'send it to each computer')" 1
 check "docs/phone.md: it says how to move the key to the computer" "$(grep -c -F 'pbpaste | ~/.local/bin/pocket key add -' "$phone")" 1
+
+# The choice belongs before the build step, on the computer that makes the shortcut.
+for page in docs/install.md docs/phone.md; do
+  if [ "$page" = docs/install.md ]; then
+    steps=$(section '## Install' "$here/../$page")
+    # The prerequisites mention the command earlier. Check the build step itself.
+    # shellcheck disable=SC2016 # literal Markdown backticks
+    make_at=$(line_of 'Build and sign:** on a Mac, `pocket shortcut make`' "$steps")
+  else
+    steps=$(section '## 2. Make the shortcut' "$phone")
+    make_at=$(line_of 'pocket shortcut make' "$steps")
+  fi
+  choice=$(line_of 'read_before_go=on' "$steps")
+  check "$page: offers Full command first before make" "$([ -n "$choice" ] && [ -n "$make_at" ] && [ "$choice" -lt "$make_at" ] && echo before)" before
+  check "$page: describes both first menus" "$(grep -F 'read_before_go=on' <<<"$steps" | grep -F 'Go, Skip, Full command' | grep -cF 'Full command, Skip')" 1
+done
+# shellcheck disable=SC2016 # literal Markdown backticks
+check "upgrade: remake when changing read_before_go" "$(section '## Upgrade' "$here/../docs/install.md" | grep -cF 'or when you change `read_before_go`')" 1
+check "phone: remake and import after a change" "$(section '## 2. Make the shortcut' "$phone" | grep -cF 'make and import the shortcut again')" 1
+check "phone: the computer cannot tell if the text was read" "$(grep -cF 'The computer cannot tell whether you read the text' "$phone")" 1
+check "phone: an older shortcut keeps its menu" "$(grep -cF 'an older shortcut keeps its old menu' "$phone")" 1
+check "phone: the card can still mention Go" "$(grep -cF 'the card may still mention Go' "$phone")" 1
+# shellcheck disable=SC2016 # literal Markdown backticks
+check "phone: a handled ask explains both menus" "$(grep -cF 'With `read_before_go=on`, open Full command to reach Go' "$phone")" 1
+check "phone: first run with a preview" "$(section '## 4. The first run' "$phone" | grep -cF 'open Full command first if Go is missing')" 1
+check "phone: iPad test with a preview" "$(section '## iPad' "$phone" | grep -cF 'open Full command first if Go is missing')" 1
+# shellcheck disable=SC2016 # literal Markdown backticks
+check "phone: by hand, only Full command then Skip on the first menu" "$(section '## Building it by hand instead' "$phone" | grep -cF 'put only `Full command` and `Skip` on the first menu')" 1
+# shellcheck disable=SC2016 # literal Markdown backticks
+check "phone: by hand, Go only after Quick Look" "$(section '## Building it by hand instead' "$phone" | grep -cF 'Put `Go` only in the second menu, after Quick Look')" 1
+# shellcheck disable=SC2016 # literal Markdown backticks
+check "reference: default off, on and remake" "$(section '## Config' "$reference" | grep -F 'read_before_go' | grep -F 'default `off`' | grep -F '`on`' | grep -cF 'make and import the shortcut again')" 1
+check "notifications: auto-open covers both menus" "$(grep -F 'Auto-open URLs' "$here/../docs/notifications.md" | grep -F 'Go, Skip and Full command' | grep -cF 'Full command and Skip')" 1
+
+# Delivery is opt-in. A first install has no sender, and the icon still goes by AirDrop.
+install_steps=$(section '## Install' "$here/../docs/install.md")
+check "install: send_address before --send" "$(grep -F 'send_address' <<<"$install_steps" | grep -cF -- '--send')" 1
+check "install: first link is only printed without notifications" "$(grep -cF 'Without notifications, the link is only printed' <<<"$install_steps")" 1
+check "install: AirDrop remains an option" "$(grep -cF 'AirDrop' <<<"$install_steps")" 1
+check "upgrade: send or AirDrop" "$(section '## Upgrade' "$here/../docs/install.md" | grep -F 'AirDrop' | grep -cF -- '--send')" 1
+check "phone: use a terminal, never Go" "$(grep -F 'terminal' "$phone" | grep -F -- '--send' | grep -cF 'run_limit')" 1
+check "phone: link, Files and Add Shortcut" "$(grep -F 'Open the link and tap Add Shortcut.' "$phone" | grep -F 'open it from Files' | grep -cF 'Scroll down to save it.')" 1
+check "phone: a local name may resolve to link-local" "$(grep -F '.local' "$phone" | grep -cF 'link-local')" 1
+check "phone: iPad delivery choices" "$(grep -F 'AirDrop' <<<"$ipad" | grep -cF -- '--send')" 1
+# shellcheck disable=SC2016 # literal Markdown backticks
+check "phone: the icon still goes by AirDrop" "$(grep -cF 'AirDrop `Pocket-icon.png`' <<<"$icon")" 1
+check "reference: the address has no default" "$(section '## Config' "$reference" | grep -F 'send_address' | grep -cF 'no default')" 1
+check "reference: send and reveal are alternatives" "$(grep -F 'shortcut make' <<<"$verbs" | grep -F -- '--send' | grep -cF -- '--reveal')" 1
+check "notifications: Attach delivery" "$(grep -cF 'pocket shortcut make attach --send' "$here/../docs/notifications.md")" 1
+for page in "$phone" "$here/../docs/notifications.md" "$here/../docs/where-this-holds.md"; do
+  for phrase in 'plain HTTP' 'push service sees the link' 'host names and user names' 'attach_command' 'password'; do
+    check "${page##*/}: delivery mentions $phrase" "$(grep -qF "$phrase" "$page" && echo yes)" yes
+  done
+done
+for page in "$readme" "$here/../docs/install.md"; do
+  check "${page##*/}: temporary server" "$(grep -F -- '--send' "$page" | grep -cF 'server')" 1
+  check "${page##*/}: push sees links" "$(grep -F 'What leaves your computer' "$page" | grep -cF 'link')" 1
+done
 exit $fail

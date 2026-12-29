@@ -7,6 +7,8 @@ T=$(mktemp -d /tmp/pocket-dir.XXXXXX) || exit 1
 trap 'rm -rf "$T"' EXIT
 export POCKET_LIB=$root/lib POCKET_CONFIG=$T/no-config POCKET_DENY=$T/no-deny POCKET_NOTIFY=none
 pocket=${POCKET_TEST_POCKET:-$root/bin/pocket}
+# shellcheck source=tests/helpers/assembled.bash
+. "$root/tests/helpers/assembled.bash"
 here=$root/tests
 # shellcheck source=tests/helpers/door.bash
 . "$here/helpers/door.bash"
@@ -111,7 +113,7 @@ check "flag is written normally" "$(head -1 "$T/state/flag")" on
 printf 'echo safe\n' | "$pocket" ask --item test --who test:state --why testing > "$T/out" 2>&1
 check "missing run is created normally" "$?" 0
 # The same foreign cases must fail if the ownership predicate is removed.
-python3 -I - "$pocket" "$T/mutant-pocket" <<'PY_MUTANT' || { echo "FAIL could not create ownership mutant"; exit 1; }
+python3 -I - "$(assembled_pocket "$pocket")" "$T/mutant-pocket" <<'PY_MUTANT' || { echo "FAIL could not create ownership mutant"; exit 1; }
 import pathlib
 import sys
 source = pathlib.Path(sys.argv[1]).read_text()

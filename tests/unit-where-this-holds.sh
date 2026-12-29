@@ -10,6 +10,9 @@ fail=0
 check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got '$2', want '$3'"; fail=1; fi; }
 page=$root/docs/where-this-holds.md
 check "the page is there" "$([ -f "$page" ] && echo yes)" yes
+check "the local push can expose the link in ps" "$(grep -F 'local push' "$page" | grep -F 'link' | grep -cF 'ps')" 1
+check "Keep it tight names the settings file and says to keep its contents" \
+  "$(grep -E '^- \*\*Keep it tight:\*\*' "$page" | grep -F \~/.claude/settings.json | grep -cF 'keep everything already in that file')" 1
 # the table: its first line, then its rows after the |---| line
 check "the column headers" "$(grep -m 1 -E '^\|' "$page" 2>/dev/null)" "| How it's run | What Pocket guards | What it doesn't |"
 check "the separator line" "$(grep -E '^\|' "$page" 2>/dev/null | sed -n 2p)" "| --- | --- | --- |"
