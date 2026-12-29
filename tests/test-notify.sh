@@ -5,6 +5,9 @@
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 pocket=$here/../bin/pocket
+# shellcheck source=tests/helpers/assembled.bash
+. "$here/helpers/assembled.bash"
+src=$(assembled_pocket "$pocket") || exit 1   # the whole source, for the checks that read its text
 T=$(mktemp -d /tmp/pocket.XXXXXX); trap 'rm -rf "$T"' EXIT
 # shellcheck source=tests/helpers/door.bash
 . "$here/helpers/door.bash"
@@ -56,7 +59,7 @@ html_text() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/
 id=$(ask $'echo UNIQUE-CMD-MARKER\n' "needs a look")
 check "ask prints the id" "$(grep -c -E '^[0-9a-f]{8}$' <<<"$id")" 1
 check "the notify command runs with NOTIFY_KEYS unset: pocket sets no key source for it" "$(cat "$T/notify.args.keys")" unset
-check "pocket names no NOTIFY_KEYS" "$(grep -c 'NOTIFY_KEYS' "$pocket")" 0
+check "pocket names no NOTIFY_KEYS" "$(grep -c 'NOTIFY_KEYS' "$src")" 0
 check "notify.sh got six arguments" "$(argc)" 6
 # an ask with no new flags (an older caller): the title is --why, and no body line repeats it
 check "title is the why" "$(arg 1)" "needs a look"
@@ -367,8 +370,8 @@ check "a reader that stays: the hint and the not-sent line are on stderr" "$(gre
 stub 0
 
 # 5: no push service key value on this computer
-check "the script reads no Keychain" "$(grep -c -i -E 'find-generic-password|PO_TOKEN' "$pocket")" 0
-check "no planted key in the script, the state directory or the output" "$(grep -r -a -F -e "$UKEY" -e "$AKEY" -- "$pocket" "$T/state" "$T/po.out" | wc -l | tr -d ' ')" 0
+check "the script reads no Keychain" "$(grep -c -i -E 'find-generic-password|PO_TOKEN' "$src")" 0
+check "no planted key in the script, the state directory or the output" "$(grep -r -a -F -e "$UKEY" -e "$AKEY" -- "$src" "$T/state" "$T/po.out" | wc -l | tr -d ' ')" 0
 check "no key-shaped text in a stored push line (a service's name alone is fine: a notify command may say it on a failed send)" "$(cat "$T"/state/run/*.push | grep -c -i -E 'app-token|user-key|token=')" 0
 # the phone's door has no way to ask or notify
 check "ask over the phone key is refused" "$(SSH_ORIGINAL_COMMAND='ask --item x --who y --why z' "$pocket" --door >/dev/null 2>&1; echo $?)" 2

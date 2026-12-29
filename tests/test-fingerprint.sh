@@ -7,6 +7,9 @@ set -u
 export POCKET_NOTIFY=none
 here=$(cd "$(dirname "$0")" && pwd)
 pocket=$here/../bin/pocket
+# shellcheck source=tests/helpers/assembled.bash
+. "$here/helpers/assembled.bash"
+src=$(assembled_pocket "$pocket") || exit 1   # the whole source, for the checks that read its text
 T=$(mktemp -d /tmp/pocket.XXXXXX)
 trap 'rm -rf "$T"' EXIT
 export POCKET_STATE_DIR=$T/state POCKET_KILL_GRACE=1
@@ -36,6 +39,29 @@ id=$(ask $'echo one\n')
 check "the first line of the meta file is the fingerprint" "$(head -1 "$run_dir/$id.meta")" "text $(printf 'echo one\n' | sha)"
 check "the file's own bytes are what it covers" "$(sha < "$run_dir/$id.cmd")" "$(sed -n '1s/^text //p' "$run_dir/$id.meta")"
 
+# 1b: count both digest programs at the door. The command snapshots the run count at its first step.
+mkdir -p "$T/countbin"
+for tool in shasum sha256sum; do
+  real=$(type -P "$tool") || continue
+  printf '#!/bin/bash\necho %s >> "%s/calls"\nexec "%s" "$@"\n' "$tool" "$T" "$real" > "$T/countbin/$tool"
+  chmod +x "$T/countbin/$tool"
+done
+id=$(ask "cp $T/calls $T/ran/starts")
+expected=$(sha < "$run_dir/$id.cmd")
+: > "$T/calls"
+got=$(PATH="$T/countbin:$PATH" tap "hash $id"); rc=$?
+check "Go: hash succeeds and returns the stored text's digest" "$rc $got" "0 $expected"
+calls=$(wc -l < "$T/calls" | tr -d ' ')
+check "Go: hash reached a stand-in" "$([ "$calls" -gt 0 ] && echo yes)" yes
+check "Go: hash starts two digest programs" "$calls" 2
+: > "$T/calls"
+PATH="$T/countbin:$PATH" tap "run $id $got" > "$T/go.out" 2>&1; rc=$?
+check "Go: run succeeds and starts the command" "$rc $([ -f "$T/ran/starts" ] && echo yes)" "0 yes"
+calls=$(wc -l < "$T/ran/starts" | tr -d ' ')
+check "Go: run reached a stand-in before the command" "$([ "$calls" -gt 0 ] && echo yes)" yes
+check "Go: run starts two digest programs before the command" "$calls" 2
+rm -f "$T/ran/starts"
+
 # 2: an edited text is refused by run, with the old hash and the new one, a NUL byte included, and nothing runs
 id=$(ask "touch $T/ran/orig"); old=$(printf 'touch %s/ran/orig' "$T" | sha)
 edit "$id" "touch $T/ran/edited"; new=$(printf 'touch %s/ran/edited' "$T" | sha)
@@ -56,6 +82,18 @@ check "run of a text with a NUL byte put in, with the old hash: exit 2" "$rc" 2
 check "and says the text changed" "$out" "$CHANGED"
 check "nothing ran" "$(ranfiles)" 0
 out=$(tap "text $id" 2>&1); check "text of it says the text changed" "$out" "$CHANGED"
+h=$(handoff "echo plain")
+chmod u+w "$run_dir/$h.cmd"; printf '\0' >> "$run_dir/$h.cmd"
+for e in "$id" "$h"; do
+  kind=ask; [ "$e" = "$h" ] && kind=handoff
+  for v in hash card text full show; do
+    out=$(tap "$v $e" 2>&1); rc=$?
+    check "NUL only: $kind: $v refuses as changed" "$rc $out" "2 $CHANGED"
+  done
+done
+out=$(tap "copy $h" 2>&1); rc=$?
+check "NUL only: copy refuses as changed" "$rc $out" "2 $CHANGED"
+check "NUL only: the handoff is still pending" "$(st "$h")" pending
 
 # 3: an edited ask and an edited handoff: every verb that shows or uses the text gives the sentence, exit 2, none of the text
 secret=EDITED-MARKER-9
@@ -94,6 +132,10 @@ for v in card full hash text show copy; do
 done
 check "a refused re-copy leaves the handoff handed" "$(st "$h")" handed
 check "neither the copied command nor its changed text ran" "$(ranfiles)" 0
+chmod u+w "$run_dir/$h.meta"
+sed '/^kind handoff$/d' "$run_dir/$h.meta" > "$T/meta.new"; cat "$T/meta.new" > "$run_dir/$h.meta"
+out=$(tap "text $h" 2>&1); rc=$?
+check "old handed entry without the handoff mark: text refuses as changed" "$rc $out" "2 $CHANGED"
 
 # 4: no fingerprint, or one that is not 64 hex characters: the older-pocket sentence from every verb
 for kindfn in ask handoff; do
@@ -140,6 +182,7 @@ check "an unchanged handoff copies" "$(tap "copy $h")" "echo copy-me"
 # 6: completed runs and skipped entries show as before, edited or without a fingerprint
 e=$(ask "echo done-one"); tap "run $e $(printf 'echo done-one' | sha)" >/dev/null 2>&1
 edit "$e" "echo changed-after"; check "a finished entry, edited, still shows its text" "$(tap "text $e" 2>&1)" "echo changed-after"
+check "a finished entry hashes the text it shows" "$(tap "hash $e")" "$(printf 'echo changed-after' | sha)"
 check "its card says how it ended" "$(tap "card $e" 2>&1 | sed -n 2p | sed 's/ at [0-9][0-9]:[0-9][0-9]/ at HH:MM/')" "Already handled: done at HH:MM, exit 0."
 e=$(ask "echo skip-one"); tap "skip $e" >/dev/null 2>&1; set_fp "$e"
 check "a skipped entry with no fingerprint shows its text" "$(tap "text $e" 2>&1)" "echo skip-one"
@@ -164,8 +207,67 @@ check "run with the hash of the bytes read: exit 2" "$rc" 2
 check "the bytes read did not run" "$([ -e "$T/ran/race" ] && echo ran || echo no)" no
 check "the entry is still pending after the swap" "$(st "$id")" pending
 
+h=$(handoff "echo plain")
+out=$(PATH="$T/fakebin:$PATH" tap "copy $h" 2>&1); rc=$?
+check "copy when the bytes read differ: the sentence, only" "$out" "$CHANGED"
+check "copy when the bytes read differ: exit 2" "$rc" 2
+check "the handoff is still pending after the swap" "$(st "$h")" pending
+
+# 6c: swap the file only for cat, or change it just after cat has read it.
+cat > "$T/fakebin/cat" <<'CAT'
+#!/bin/bash
+file=${@: -1}
+case $file in
+  *.cmd)
+    if [ -f "$SWAP_DIR/restore" ]; then
+      cp "$SWAP_DIR/changed" "$file" && /bin/cat "$@" && cp "$SWAP_DIR/restore" "$file"
+    else
+      /bin/cat "$@" && cp "$SWAP_DIR/changed" "$file"
+    fi
+    exit $? ;;
+esac
+exec /bin/cat "$@"
+CAT
+chmod +x "$T/fakebin/cat"
+swap_tap() { SWAP_DIR=$T PATH="$T/fakebin:$PATH" tap "$1"; }
+id=$(ask "echo plain")
+chmod u+w "$run_dir/$id.cmd"
+cp "$run_dir/$id.cmd" "$T/restore"
+printf 'touch %s/ran/race' "$T" > "$T/changed"
+out=$(swap_tap "text $id" 2>&1); rc=$?
+check "text: changed bytes read before restoring the file are refused" "$rc $out" "2 $CHANGED"
+check "cat restored the file before the comparison" "$(cat "$run_dir/$id.cmd")" "echo plain"
+
+# The file changes just after cat reads it. A refusal is safe, as is using the original bytes.
+rm -f "$T/restore"
+for v in text show full copy run; do
+  body="touch $T/ran/original"
+  if [ "$v" = copy ]; then id=$(handoff "$body"); else id=$(ask "$body"); fi
+  chmod u+w "$run_dir/$id.cmd"
+  request="$v $id"
+  if [ "$v" = run ]; then
+    request="$request $(sha < "$run_dir/$id.cmd")"
+  elif [ "$v" = copy ]; then
+    printf '%s' "$body" > "$T/original.out"
+  else
+    tap "$request" > "$T/original.out" 2> "$T/original.err"
+  fi
+  swap_tap "$request" > "$T/swap.out" 2> "$T/swap.err"; rc=$?
+  check "$v: cat replaced the file after reading" "$(cat "$run_dir/$id.cmd")" "$(cat "$T/changed")"
+  check "$v: the new text never ran" "$([ -e "$T/ran/race" ] && echo ran || echo no)" no
+  if [ "$rc" = 2 ]; then
+    check "$v: refusal says changed" "$(cat "$T/swap.err")" "$CHANGED"
+    check "$v: refusal prints nothing" "$(wc -c < "$T/swap.out" | tr -d ' ')" 0
+    check "$v: refusal leaves the entry pending" "$(st "$id")" pending
+  elif [ "$v" = run ]; then
+    check "run: the original command ran" "$rc $([ -f "$T/ran/original" ] && echo yes)" "0 yes"
+  else
+    check "$v: only the original output" "$rc $(cmp -s "$T/original.out" "$T/swap.out" && echo same)" "0 same"
+  fi
+done
+
 # 7: a guard: bin/pocket reads an entry's command file only through the checked function
 # shellcheck disable=SC2016
-bad=$(grep -n '\.cmd' "$pocket" | grep -v -e '^[0-9]*:[[:space:]]*#' -e '\[ -[fe] "\$RUN_DIR/\$[a-z0-9]*\.cmd" \]' -e 'ln "\$tmp"' -e 'chmod 444' -e '# cmd-read-ok' | head -5)
+bad=$(grep -n '\.cmd' "$src" | grep -v -e '^[0-9]*:[[:space:]]*#' -e '\[ -[fe] "\$RUN_DIR/\$[a-z0-9]*\.cmd" \]' -e 'ln "\$tmp"' -e 'chmod 444' -e '# cmd-read-ok' | head -5)
 check "no other place in bin/pocket names a .cmd file" "$bad" ""
 exit $fail

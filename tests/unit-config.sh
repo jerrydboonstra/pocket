@@ -41,16 +41,25 @@ check "default notify_host" "$(load -- notify_host)" ""
 check "default notify_command" "$(load -- notify_command)" ""
 check "default scratch_prefixes uses this uid" "$(load -- scratch_prefixes)" "/private/tmp/claude-$uid/ /tmp/claude-$uid/"
 check "default shortcut_name" "$(load -- shortcut_name)" Pocket
+check "default read_before_go" "$(load -- read_before_go)" off
+check "send_address has no default" "$(rc -- send_address):$(load -- send_address)" "0:"
 check "default attach_command" "$(load -- attach_command)" "tmux attach -t"
 check "default attach_app" "$(load -- attach_app)" com.apple.Terminal
 check "default push_backend" "$(load -- push_backend)" pushover
 check "default push_user_key_command" "$(load -- push_user_key_command)" ""
 check "default push_app_token_command" "$(load -- push_app_token_command)" ""
 check "default tell_command" "$(load -- tell_command)" ""
+check "default tell_names" "$(load -- tell_names)" ""
 check "no deny file adds nothing" "$(load -- deny)" ""
 check "a missing file under POCKET_CONFIG is all defaults" "$(load POCKET_CONFIG="$T/none" -- run_limit)" 120
 
 # 2: the file beats the default, for every key
+conf 'send_address=desk.example.test\n'
+check "send_address from the file" "$(load -- send_address)" desk.example.test
+check "empty environment keeps the address" "$(load POCKET_SEND_ADDRESS= -- send_address)" desk.example.test
+check "POCKET_SEND_ADDRESS beats the file" "$(load POCKET_SEND_ADDRESS=::1 -- send_address)" ::1
+conf 'send_address=0.0.0.0\n'
+check "address checks apply only to --send" "$(rc -- send_address):$(load -- send_address)" "0:0.0.0.0"
 conf 'state_dir=/s\nrun_limit=7\nkill_grace=2\nnotify=command\nnotify_host=h1\nnotify_command=/opt/n.sh\nscratch_prefixes=/tmp/a/ /private/tmp/b/c/\nshortcut_name=My Door_2-x\n'
 for pair in state_dir=/s run_limit=7 kill_grace=2 notify=command notify_host=h1 notify_command=/opt/n.sh "scratch_prefixes=/tmp/a/ /private/tmp/b/c/" "shortcut_name=My Door_2-x"; do
   check "file sets ${pair%%=*}" "$(load -- "${pair%%=*}")" "${pair#*=}"
@@ -170,6 +179,11 @@ for v in n.sh '~/n.sh' '$HOME/n.sh' './n'; do refused "notify_command='$v'" "not
 # shellcheck disable=SC2016,SC2088 # the values are literal text for the check
 for v in t.sh '~/t.sh' '$HOME/t.sh' './t'; do conf 'tell_command=%s\n' "$v"; refused "tell_command='$v'" "tell_command must be an absolute path"; done
 check "tell_command from the file" "$(conf 'tell_command=/opt/t.sh\n'; load -- tell_command)" /opt/t.sh
+# tell_names is an ordinary key: default, file, environment. Its pattern is checked by ask, never here: a typo must not stop every verb
+check "tell_names from the file" "$(conf 'tell_names=mac:[a-z]+|planner\n'; load -- tell_names)" 'mac:[a-z]+|planner'
+check "tell_names from the environment" "$(noconf; load POCKET_TELL_NAMES='mac:x' -- tell_names)" 'mac:x'
+check "the environment beats the file" "$(conf 'tell_names=mac:y\n'; load POCKET_TELL_NAMES='mac:x' -- tell_names)" 'mac:x'
+check "a pattern that is not valid does not stop the config" "$(conf 'tell_names=a)|(b\n'; load -- tell_names)" 'a)|(b'
 check "POCKET_TELL_COMMAND does not set it" "$(noconf; load POCKET_TELL_COMMAND=/e/t -- tell_command)" ""
 check "and does not beat the file" "$(conf 'tell_command=/opt/t.sh\n'; load POCKET_TELL_COMMAND=/e/t -- tell_command)" /opt/t.sh
 printf 'tell_command=/other/t.sh\n' > "$T/other"; chmod 600 "$T/other"
@@ -212,6 +226,19 @@ conf 'scratch_prefixes=\n'
 check "an empty scratch_prefixes in the file allows none" "$(rc -- scratch_prefixes):$(load -- scratch_prefixes)" "0:"
 for v in 'a\b' 'a&b' 'a?b' 'a/b' 'a%20' 'a#' 'é'; do noconf; refused "shortcut_name='$v'" "shortcut_name may hold" "POCKET_SHORTCUT_NAME=$v"; done
 conf 'shortcut_name=\n'; refused "an empty shortcut_name" "shortcut_name may hold"
+for v in on off; do
+  conf 'read_before_go=%s\n' "$v"
+  check "read_before_go=$v in the file" "$(load -- read_before_go)" "$v"
+  check "empty POCKET_READ_BEFORE_GO keeps $v" "$(load POCKET_READ_BEFORE_GO= -- read_before_go)" "$v"
+  other=on; [ "$v" = on ] && other=off
+  check "POCKET_READ_BEFORE_GO=$other overrides $v" "$(load "POCKET_READ_BEFORE_GO=$other" -- read_before_go)" "$other"
+done
+for v in '' ON yes 'on '; do
+  conf 'read_before_go=%s\n' "$v"
+  refused "read_before_go='$v' in the file" read_before_go
+  noconf
+  [ -z "$v" ] || refused "POCKET_READ_BEFORE_GO='$v'" read_before_go "POCKET_READ_BEFORE_GO=$v"
+done
 conf 'state_dir=\n'; refused "an empty state_dir" "state_dir is empty"
 
 # 6b: pocket push's settings and notify=pushover
@@ -225,6 +252,9 @@ check "POCKET_PUSH_APP_TOKEN_COMMAND beats the file" "$(load 'POCKET_PUSH_APP_TO
 noconf
 check "notify=pushover needs no host or command" "$(rc POCKET_NOTIFY=pushover -- notify):$(load POCKET_NOTIFY=pushover -- notify)" 0:pushover
 refused "an unknown push_backend" "push_backend must be pushover or none" POCKET_PUSH_BACKEND=ntfy
+refused "a bad lob" "lob must be on or off, not 'maybe'" POCKET_LOB=maybe
+check "lob is off by default" "$(load -- lob)" off
+check "POCKET_LOB=on turns lob on" "$(load POCKET_LOB=on -- lob)" on
 for k in push_user_key_command push_app_token_command; do
   K=$(printf '%s' "$k" | tr '[:lower:]' '[:upper:]')
   tilde='~'
@@ -275,7 +305,7 @@ export POCKET_LIB=$here/../lib
 # shellcheck source=tests/helpers/door.bash
 . "$here/helpers/door.bash"
 door_setup "$H"
-SSH_LIST='verbs: on off state show card full hash text run skip copy'
+SSH_LIST='verbs: on off state show card full hash text run skip copy lob'
 run_ssh() { env -i HOME="$H" PATH="$PATH" POCKET_TEST_PROCESS_TABLE="$POCKET_TEST_PROCESS_TABLE" POCKET_LIB="$POCKET_LIB" SSH_ORIGINAL_COMMAND="$1" "$pocket" --door >"$T/out" 2>&1; echo $?; }
 run_local() { env -i HOME="$H" PATH="$PATH" POCKET_LIB="$POCKET_LIB" "$pocket" "$@" >"$T/out" 2>&1; echo $?; }
 for v in ask result key shortcut ls ""; do
@@ -283,9 +313,9 @@ for v in ask result key shortcut ls ""; do
   check "over ssh, '$v' lists the nine verbs" "$(grep -c -x -F "$SSH_LIST" "$T/out")" 1
 done
 check "locally, an unknown verb exits 2" "$(run_local run)" 2
-check "locally, the list is today's seven, log, key, shortcut, where, push and version" "$(grep -c -x -F 'verbs: on off state ask withdraw show result log key shortcut where push version' "$T/out")" 1
+check "locally, the list is today's seven, log, key, shortcut, where, push, lob and version" "$(grep -c -x -F 'verbs: on off state ask withdraw show result log key shortcut where push lob version' "$T/out")" 1
 conf 'run_limit=abc\n'
-for v in on off state show card full hash text run skip copy; do
+for v in on off state show card full hash text run skip copy lob; do
   check "over ssh, a bad config refuses $v" "$(run_ssh "$v"):$(grep -c 'bad config' "$T/out")" "2:1"
 done
 for v in on off state ask withdraw show result key; do

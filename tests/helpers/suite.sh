@@ -33,6 +33,11 @@ if [ -n "$named" ]; then
     for f in install.sh bin/* lib/*.sh tests/*.sh tests/helpers/* tools/*.sh; do
       if [ -f "$f" ] && head -1 "$f" | grep -q bash; then "$bash_bin" -n "$f" || rc=1; fi
     done
+    # the parts of bin/pocket have no shebang: named outright, since the check above skips any file without one
+    for f in bin/pocket.d/*.sh; do
+      [ -f "$f" ] || continue
+      "$bash_bin" -n "$f" || rc=1
+    done
     [ "$rc" = 0 ] || { echo "test: FAILED under bash $bash_bin $version"; exit 1; }
   fi
 fi

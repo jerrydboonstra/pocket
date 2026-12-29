@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.2.0 (2026-12-29)
+
+**Your shortcuts:** nothing to do.
+
+### Installing and upgrading
+
+- Installs and upgrades now come from a `stable` branch, which moves only when a release is made. The commands are shorter, and the Claude Code plugin installs with one.
+- If you installed the plugin before 1.2.0, it follows `main`. To move it to releases, remove the marketplace and install again: [Upgrade](docs/install.md#upgrade) has the two commands.
+
+### Setting up the phone
+
+- `pocket shortcut make --send` gives you a link that downloads the shortcut straight to your phone, so you don't need AirDrop. Pocket prints the link, and pushes it to your phone if notifications are set up. It works for Attach and Lob too. The link works for one download, for up to 15 minutes, inside your own network. First set `send_address` in `~/.config/pocket/config`.
+
+### Sending text to your computer
+
+- Lob, a new shortcut, sends text or a screenshot's words from your phone to your computer and gives back a short receipt, such as `lob 1a2b3c4d`, to paste into a chat. `pocket lob show <id>` prints the text. It is off until you set `lob=on`; then make the shortcut with `pocket shortcut make lob`.
+- Each new text removes the ones older than 14 days, or the number of days you set in `lob_keep_days`. With no new text, old ones stay: `pocket lob clear --all` removes them all.
+- The Pocket skill tells an agent how to read a receipt, and to treat the text as data, not instructions.
+
+### Approving from the phone
+
+- Set `read_before_go=on` and the phone shows the full command before it offers Go. Off by default. After you change it, make and import the Pocket shortcut again. It changes the menu only: the computer can't tell whether you read the text.
+- A Go tap checks the request's text with fewer steps, so the phone waits a little less.
+
+### Queueing from a session
+
+- `pocket ask --when-done` can refuse a session name your tell program can't use: set `tell_names` to the pattern a name must match. `./install.sh --tell-meow <queue folder>` writes one for Cat Herder's names if you have none.
+- When a tell program fails, `pocket result` shows the last line it printed.
+
 ## 1.1.0 (2026-12-23)
 
 **Your shortcuts:** nothing to do.

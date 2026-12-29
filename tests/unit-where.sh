@@ -102,5 +102,5 @@ rm -f "$T/config"
 # 7: a local verb only, with no arguments
 check "where takes no arguments" "$("$pocket" where now >/dev/null 2>&1; echo $?)" 2
 out=$(SSH_ORIGINAL_COMMAND=where "$pocket" --door 2>&1); rc=$?
-check "over ssh, where is refused" "$rc:$(grep -c -x 'verbs: on off state show card full hash text run skip copy' <<<"$out")" "2:1"
+check "over ssh, where is refused" "$rc:$(grep -c -x 'verbs: on off state show card full hash text run skip copy lob' <<<"$out")" "2:1"
 exit $fail

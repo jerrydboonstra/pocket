@@ -7,13 +7,15 @@ set -u
 export POCKET_NOTIFY=none
 here=$(cd "$(dirname "$0")" && pwd)
 pocket=$here/../bin/pocket
+# shellcheck source=tests/helpers/assembled.bash
+. "$here/helpers/assembled.bash"
 T=$(mktemp -d /tmp/pocket.XXXXXX)
 trap 'jobs -p | xargs kill 2>/dev/null; rm -rf "$T"' EXIT
 export POCKET_STATE_DIR=$T/state POCKET_KILL_GRACE=1
 # a temporary copy of pocket with its lib beside it, whose account home is the scratch home: pocket loads the lib beside
 # its own script, and the real lookup of the account's home ignores HOME
 mkdir -p "$T/checkout/bin" "$T/checkout/.git"
-cp "$pocket" "$T/checkout/bin/pocket"; cp -R "$here/../lib" "$T/checkout/lib"; cp "$here/../VERSION" "$T/checkout/VERSION"
+cp "$(assembled_pocket "$pocket")" "$T/checkout/bin/pocket"; cp -R "$here/../lib" "$T/checkout/lib"; cp "$here/../VERSION" "$T/checkout/VERSION"
 # shellcheck disable=SC2016 # the temporary config function reads its own environment when called
 printf '_pocket_account_home() {\n  if [ -n "${TEST_ACCOUNT_HOME_FAIL:-}" ] && [ -e "$TEST_ACCOUNT_HOME_FAIL" ]; then\n    : > "$TEST_ACCOUNT_HOME_FAIL.seen"; return 1\n  fi\n  printf %%s "%s"\n}\n' "$T/home" >> "$T/checkout/lib/config.sh"
 pocket=$T/checkout/bin/pocket
@@ -202,7 +204,7 @@ printf '#!/bin/sh\necho kept-tell-output\nexit 5\n' > "$T/tell-fail"; chmod +x "
 use tell-fail
 id=$(ask $'echo kept-output; exit 4\n' --when-done $S)
 go "$id"
-check "a failing tell_command: its exit code is shown" "$(result_has "$id" 'when-done: ran, exit 5' 10)" yes
+check "a failing tell_command: its exit code and its last line are shown" "$(result_has "$id" 'when-done: ran, exit 5: kept-tell-output' 10)" yes
 check "its output is kept" "$(grep -c kept-tell-output "$T/state/run/$id.whendone.log")" 1
 check "the entry's own result is unchanged" "$("$pocket" result "$id" | grep -c -x -e 'status failed' -e 'exit 4' -e 'kept-output')" 3
 use tell
@@ -744,6 +746,112 @@ claim_probe() (
   exit "$fail"
 )
 claim_probe || fail=1
+
+# ---- 22: tell_names refuses a --when-done name the user's tell program can't use, only in ask ----
+point=22
+# the points before left pocket and the state folder on the wait test's copy and folder; entries(), orphan_of and the log cases read $T/state
+pocket=$T/checkout/bin/pocket
+export POCKET_STATE_DIR=$T/state
+cfg() {  # tell_command line and, when given, a tell_names line: written as the user's own config
+  export POCKET_CONFIG=$HOME/.config/pocket/config   # an ordinary key is read from this file; tell_command only from the account's own
+  printf 'tell_command=%s\n' "$T/tell" > "$HOME/.config/pocket/config"
+  [ $# -eq 0 ] || printf 'tell_names=%s\n' "$1" >> "$HOME/.config/pocket/config"
+  chmod 600 "$HOME/.config/pocket/config"
+}
+refusal_of() {  # name -> exit code; the output goes to $T/refusal, and the number of entries is kept in $kept
+  local before; before=$(entries)
+  printf 'exit 0\n' | "$pocket" ask --item wd-item --who test:asker --why testing --does "a when-done test" --when-done "$1" > "$T/refusal" 2>&1
+  local rc=$?
+  kept=$(( $(entries) - before ))
+  return $rc
+}
+cfg 'mac:[a-z0-9-]+|planner'
+refusal_of orchestrator-b14; rc=$?
+check "tell_names set, a name that doesn't match: exit 2" "$rc" 2
+check "it queued nothing" "$kept" 0
+check "one line, naming the name and the key" "$(grep -c 'tell_names' "$T/refusal") $(grep -c orchestrator-b14 "$T/refusal") $(wc -l < "$T/refusal" | tr -d ' ')" "1 1 1"
+check "it does not list the verbs" "$(grep -c -i 'verbs\|usage' "$T/refusal")" 0
+refusal_of mac:orchestrator-b14; check "the full name is taken" "$?" 0
+refusal_of planner; check "a role word that matches is taken" "$?" 0
+cfg 'mac'
+refusal_of mac:x; check "a pattern that matches only part of the name doesn't count" "$?" 2
+cfg 'mac|mac:x'
+refusal_of mac:x; check "alternatives: the whole name is matched by one of them" "$?" 0
+cfg '^mac:[a-z]+$'
+refusal_of mac:abc; check "a pattern the user wrote with ^ and \$ works" "$?" 0
+refusal_of mac:abc1; check "and still refuses what it doesn't match" "$?" 2
+cfg 'a)|(b'
+refusal_of axx; rc=$?
+check "a pattern that is not valid alone is not made valid by wrapping: exit 2" "$rc" 2
+check "it names the key and queues nothing" "$(grep -c tell_names "$T/refusal") $kept" "1 0"
+check "it says the pattern is not valid, not that the name doesn't match" "$(grep -c 'not a valid pattern' "$T/refusal") $(grep -c "does not match" "$T/refusal")" "1 0"
+check "bash's own error line is not shown" "$(grep -c -i 'syntax\|regular expression\|unmatched' "$T/refusal")" 0
+cfg '('
+refusal_of mac:x; check "an unclosed ( is refused, naming the key" "$? $(grep -c tell_names "$T/refusal")" "2 1"
+# a bad pattern stops only ask --when-done: a plain ask, result and the taps go on
+id=$(ask $'exit 0\n')
+check "with a bad pattern a plain ask works" "$([ -n "$id" ] && echo yes)" yes
+check "and result works" "$("$pocket" result "$id" > /dev/null 2>&1; echo $?)" 0
+check "and the tap works" "$(tap "skip $id" > /dev/null 2>&1; echo $?)" 0
+# --replaces with a refused name: the old entry still waits
+cfg 'mac:[a-z0-9-]+'
+old=$(ask $'exit 0\n')
+printf 'exit 0\n' | "$pocket" ask --item wd-item --who test:asker --why testing --does x --replaces "$old" --when-done nosuch > /dev/null 2>&1
+check "refused with --replaces: exit 2" "$?" 2
+check "refused with --replaces: the old entry still waits" "$("$pocket" result "$old" 2>/dev/null | grep -c -x 'status pending')" 1
+"$pocket" withdraw "$old" --who test:asker > /dev/null
+# a name queued while it matched is still told after the config changes: the name is checked only by ask
+cfg 'mac:[a-z0-9-]+'
+id=$(ask $'exit 0\n' --when-done $S)
+cfg 'nothing-matches-this'
+go "$id"
+check "the tell goes out though tell_names no longer matches" "$(told "$id" 10)" "$(want "$id" "done" 0)|$home_phys"
+# and a catch-up, which is a new pocket reading the config afresh, tells a name the pattern no longer matches too
+cfg 'nothing-matches-this'
+id=$(orphan_of)
+"$pocket" result "$id" > /dev/null
+check "a catch-up tells though tell_names no longer matches" "$(told "$id" 10)" "$(want "$id" skipped 125)|$home_phys"
+cfg
+# the reason a tell wasn't delivered: the last line of its redacted output
+reason_for() {  # script body (printed by the tell, then its exit code) -> the when-done line of an entry that ran it
+  printf '#!/bin/sh\n%s\n' "$1" > "$T/tell-reason"; chmod +x "$T/tell-reason"
+  use tell-reason
+  local id; id=$(ask $'exit 0\n' --when-done $S); go "$id"
+  for _ in $(seq 50); do "$pocket" result "$id" 2>/dev/null | grep -q '^when-done: ran' && break; sleep 0.2; done
+  "$pocket" result "$id" | grep '^when-done: ran'
+}
+check "exit 1 with output: the reason follows" "$(reason_for 'echo no such session; exit 1')" 'when-done: ran, exit 1: no such session'
+check "only the last line that isn't blank" "$(reason_for 'printf "first\nlast one\n\n  \n"; exit 3')" 'when-done: ran, exit 3: last one'
+check "control characters and a direction mark are cleaned" "$(reason_for 'printf "bad\033[31m \342\200\256text\n"; exit 4')" 'when-done: ran, exit 4: bad[31m text'
+# the output is words, not one long run: the secret filter would redact a run of 199 letters
+# shellcheck disable=SC2016 # the script is the tell program's, run by sh
+check "a line over 200 bytes is cut, inside a character too" "$(reason_for 'i=0; while [ $i -lt 99 ]; do printf "x "; i=$((i+1)); done; printf "y\303\251\n"; exit 2')" "when-done: ran, exit 2: $(printf 'x %.0s' $(seq 99))y"
+check "exit 0 with output: today's text" "$(reason_for 'echo all fine; exit 0')" 'when-done: ran, exit 0'
+check "exit 1 and no output: today's text" "$(reason_for 'exit 1')" 'when-done: ran, exit 1'
+check "output of blanks only: nothing is added" "$(reason_for 'printf "\n  \n"; exit 1')" 'when-done: ran, exit 1'
+use tell
+export POCKET_CONFIG=$T/no-config
+
+# a refused name sends no push; a good name beside it does (the notify command is a stub that records its calls)
+cfg 'mac:[a-z0-9-]+'
+printf '#!/bin/sh\necho called >> %s/ssh-called\ncat > /dev/null\nexit 0\n' "$T" > "$T/bin/rssh"; chmod +x "$T/bin/rssh"
+rm -f "$T/ssh-called"
+POCKET_NOTIFY=command POCKET_NOTIFY_HOST=h POCKET_NOTIFY_COMMAND=$T/bin/rssh POCKET_NOTIFY_SSH=$T/bin/rssh refusal_of orchestrator-b14; rc=$?
+sleep 1
+check "a refused name: exit 2, and the notify command was not called" "$rc $([ -e "$T/ssh-called" ] && echo called || echo not-called)" "2 not-called"
+check "a good name beside it calls the notify command" "$(POCKET_NOTIFY=command POCKET_NOTIFY_HOST=h POCKET_NOTIFY_COMMAND=$T/bin/rssh POCKET_NOTIFY_SSH=$T/bin/rssh refusal_of mac:ok-name >/dev/null 2>&1; for _ in $(seq 30); do [ -e "$T/ssh-called" ] && break; sleep 0.2; done; [ -e "$T/ssh-called" ] && echo called || echo not-called)" called
+check "and with the same stub a refused name still doesn't" "$(rm -f "$T/ssh-called"; POCKET_NOTIFY=command POCKET_NOTIFY_HOST=h POCKET_NOTIFY_COMMAND=$T/bin/rssh POCKET_NOTIFY_SSH=$T/bin/rssh refusal_of orchestrator-b14 >/dev/null 2>&1; sleep 1; [ -e "$T/ssh-called" ] && echo called || echo not-called)" not-called
+cfg
+# result with no log, or a log that is a link: today's text alone, and nothing from the link's target
+printf '#!/bin/sh\nexit 1\n' > "$T/tell-quiet"; chmod +x "$T/tell-quiet"; use tell-quiet
+id=$(ask $'exit 0\n' --when-done $S); go "$id"
+for _ in $(seq 50); do "$pocket" result "$id" 2>/dev/null | grep -q '^when-done: ran' && break; sleep 0.2; done
+rm -f "$T/state/run/$id.whendone.log"
+check "no log file: ran, exit N alone" "$("$pocket" result "$id" | grep '^when-done: ran')" 'when-done: ran, exit 1'
+printf 'secret-target-line\n' > "$T/target"; ln -s "$T/target" "$T/state/run/$id.whendone.log"
+check "a link as the log: ran, exit N alone" "$("$pocket" result "$id" | grep '^when-done: ran')" 'when-done: ran, exit 1'
+check "nothing from the link's target" "$("$pocket" result "$id" | grep -c secret-target-line)" 0
+use tell
 
 if [ "$fail" = 0 ]; then echo "all when-done tests passed"; else printf '%s\n' "${first[@]}"; fi
 exit "$fail"

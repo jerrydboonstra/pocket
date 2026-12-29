@@ -8,7 +8,7 @@
 
 <blockquote><sub>A drawing of a one-computer shortcut, not a capture. The wording on your device may differ.</sub></blockquote>
 
-The card is two short lines: what the ask does (its `--does` line, or its `--why` when it has none), then its `--why` or, with no `--does`, what Go and Skip do. Each is cut at 60 characters, so Go, Skip and Full command fit under it on one screen, on an iPhone too at a large text size. Full command shows the whole ask, who asked, the command and the first lines of any output.
+The card is two short lines: what the ask does (its `--does` line, or its `--why` when it has none), then its `--why` or, with no `--does`, what Go and Skip do. Each is cut at 60 characters, so the default menu fits under it on one screen, on an iPhone too at a large text size. Full command shows the whole ask, who asked, the command and the first lines of any output. With `read_before_go=on`, Go comes after Full command, though the card may still mention Go.
 
 **Full command adds pocket's own lines around the command.** They state what pocket found and never call a command safe or risky.
 
@@ -42,7 +42,7 @@ fi
 
 Open an entry that is running, has run, or was skipped or refused, and its card says so, for example `Already handled: done at 14:05, exit 0.` Full command shows the command and the first lines of any output.
 
-The menu still offers Go and Skip; tapping either reports its status on stdout with exit 0 and runs nothing. If the entry is still `running` within the run's limit and grace period, the tap says `Still running: started at HH:MM; tap again later for its result.`
+With `read_before_go=on`, open Full command to reach Go. Tapping Go or Skip reports its status on stdout with exit 0 and runs nothing. If the entry is still `running` within the run's limit and grace period, the tap says `Still running: started at HH:MM; tap again later for its result.`
 
 While a session is withdrawing or replacing an entry, a tap may say `This request is being withdrawn or replaced; tap again for its status.` It runs nothing; open the notification again to read the final status.
 
@@ -64,6 +64,10 @@ Blank lines and lines starting with `#` are skipped. Like the config file, it mu
 
 On a Mac with python3, pocket builds and signs the shortcut for you. A shortcut like this is normally built by hand, as [Building it by hand instead](#building-it-by-hand-instead) shows.
 
+For every computer in the hosts file, the first menu is Go, Skip, Full command by default. Set `read_before_go=on` for Full command, Skip. Go appears after you open Full command. If you change the setting, make and import the shortcut again.
+
+The setting changes only the menu. The computer cannot tell whether you read the text, and an older shortcut keeps its old menu.
+
 ```bash
 ~/.local/bin/pocket shortcut make
 ```
@@ -72,13 +76,25 @@ It writes three files to `shortcut/` inside your `state_dir` (by default `~/.loc
 
 It also prints the folder as an `open in Finder: file://...` line, which macOS Terminal and iTerm2 open on a Command-click. `pocket shortcut make --reveal` also shows the signed file selected in Finder (macOS only; elsewhere it says so, and the files are written as usual).
 
-**AirDrop the `.shortcut` file to your iPhone or iPad, and never send it by a link:** it holds your host names and user names (Attach may go by a link only if your `attach_command` names no host or user). On the device, open the file and tap Add Shortcut. AirDrop it to one device only: with iCloud Sync on (Settings, then Shortcuts), Shortcuts copies it to your other devices, so it never needs to sit in iCloud Drive. AirDrop `Pocket-icon.png` too if you want [a Home Screen icon](#a-home-screen-icon).
+**AirDrop or `--send`.** Use no other link. The approval shortcut holds the host names and user names of every computer in the hosts file. Attach holds `attach_command` as written and the app's name. Pocket puts no key or password in either file. Never put one in `attach_command`.
+
+The link uses plain HTTP, so the names cross your network unencrypted. The push service sees the link. Anyone with the link who can reach the Mac can take the file.
+
+For `--send`, set `send_address` in `~/.config/pocket/config` to this Mac's private address or a name that resolves only to its private addresses. A `.local` name often has a link-local address, which pocket refuses. Loopback works only on this computer.
+
+Run `pocket shortcut make --send` in a terminal, including an SSH app on the phone. Never use Go for `--send`. A tap stops at `run_limit` and stores the output, including the link.
+
+Pocket prints the link and tries to push it, then waits for one download or 15 minutes. Ctrl-C ends the wait and closes the link. The link works for one download. If it no longer opens, run the command again.
+
+Open the link and tap Add Shortcut. If your phone downloads the file instead, open it from Files. Tap Add Shortcut there too. Scroll down to save it.
+
+**By AirDrop:** On the device, open the file and tap Add Shortcut. AirDrop it to one device only: with iCloud Sync on (Settings, then Shortcuts), Shortcuts copies it to your other devices, so it never needs to sit in iCloud Drive. AirDrop `Pocket-icon.png` too if you want [a Home Screen icon](#a-home-screen-icon).
 
 ## 3. Let the device in on each computer
 
 On **each** computer in the file, install pocket and run `pocket key add` with the device's public key (the SSH action in Shortcuts shows it). Each device has its own key: for a second one, see [iPad](#ipad).
 
-- **See the key:** in the Shortcuts app, tap the ••• on the `Pocket` shortcut's tile to edit it, tap a "Run Script Over SSH" action, tap SSH Key under Authentication, then Share Public Key. The same taps work on an iPhone and an iPad. The wording may differ by iOS version.
+- **See the key:** in the Shortcuts app, tap the ••• on the `Pocket` shortcut's tile to edit it, tap a "Run Script Over SSH" action, tap SSH Key under Authentication, then Share Public Key. Some iOS versions say Copy Public Key: tap that, then paste it where you need it. The same taps work on an iPhone and an iPad. The wording may differ by iOS version.
 - **Move it to the computer:** copy it, or send it to yourself by AirDrop, Notes or Mail, and save it on the computer as a file such as `device.pub`, then run `pocket key add device.pub`. On a Mac that shares your clipboard (Handoff on), copy it on the device and run `pbpaste | ~/.local/bin/pocket key add -` on the Mac.
 
 ## 4. The first run
@@ -92,7 +108,7 @@ On the first run of a new or replaced shortcut, iOS asks twice, showing your sho
 - **Before it runs:** "Allow Pocket to run an SSH script on <host>?", with the computer's host: tap Always Allow.
 - **After the first result:** "Allow Pocket to output 1 text item?": tap Always Allow.
 
-A run starts from a notification's link, so set up [Notifications](notifications.md) first. Then queue something harmless, tap its notification and tap Go: `echo 'echo hello from the phone' | pocket ask --item phone-test --who me:laptop --why "Test the phone."`
+A run starts from a notification's link, so set up [Notifications](notifications.md) first. Then queue something harmless, tap its notification and tap Go (open Full command first if Go is missing): `echo 'echo hello from the phone' | pocket ask --item phone-test --who me:laptop --why "Test the phone."`
 
 ## If the phone can't connect
 
@@ -110,19 +126,42 @@ If opening a notification shows "Run Script Over SSH could not connect to the SS
 
 **The iPad is a second device: it runs the same `Pocket` shortcut, let in with its own key.**
 
-- **Get the shortcut there:** turn on iCloud Sync (Settings, then Shortcuts) on the iPhone and the iPad, and Apple copies the shortcut across. Or AirDrop the `.shortcut` file that `pocket shortcut make` wrote to the iPad.
+- **Get the shortcut there:** turn on iCloud Sync (Settings, then Shortcuts) on the iPhone and the iPad, and Apple copies the shortcut across. Or AirDrop the `.shortcut` file that `pocket shortcut make` wrote to the iPad, or use `--send` for a link.
 - **Let it in:** on the iPad, use the same taps as [See the key](#3-let-the-device-in-on-each-computer) to see the iPad's public key. On each computer in the hosts file, save that key to a file such as `ipad.pub` and run `pocket key add ipad.pub`. Letting the iPhone in does not let the iPad in.
-- **Test tap:** queue something harmless, open its notification on the iPad, run the shortcut and tap Go: `echo 'echo hello from the iPad' | pocket ask --item ipad-test --who me:laptop --why "Test the iPad."`
+- **Test tap:** queue something harmless, open its notification on the iPad, run the shortcut and tap Go (open Full command first if Go is missing): `echo 'echo hello from the iPad' | pocket ask --item ipad-test --who me:laptop --why "Test the iPad."`
 - **Notifications:** pocket does not pick devices. They go wherever your `notify_command` or Pushover account sends them.
 
 ## A Home Screen icon
 
 In the Shortcuts app a shortcut shows only a built-in colour and glyph: pocket asks for a dark blue tile with a check. On the Home Screen it can show pocket's mark:
 
+The icon still goes by AirDrop.
+
 1. AirDrop `Pocket-icon.png` to your device and save it to Photos.
 2. In Shortcuts, open the shortcut's Details and choose Add to Home Screen.
 3. Tap the icon there, then switch the control from icon to picture.
 4. Tap Choose Photo and pick the image.
+
+## Lob: send text to your computer
+
+**Lob sends words from your iPhone or iPad to your computer.** It sends text only: from a picture, the device reads the words first, and no picture leaves it.
+
+1. Turn it on there: set `lob=on` in `~/.config/pocket/config`.
+2. On a Mac, run `pocket shortcut make lob`, then add it to the device with AirDrop or `--send`, as above. Let the device's key in as for the approval shortcut.
+3. Share text or a screenshot to Lob; to share two at once, select both in Photos, then tap Share.
+4. Or copy a short text, open the Lob shortcut by itself from the Shortcuts app without sharing anything, and it sends what is on the clipboard.
+5. Paste the receipts into a chat: one line for each text, such as `lob 1a2b3c4d`. On the computer, `pocket lob show <id>` prints that text.
+
+- **What you share:** Share a whole screenshot; there is no need to crop it. All the words on the screen come along, the clock included.
+- **A picture with no words:** the device says "No words found in what you shared." and sends nothing for it. The rest of what you shared still goes.
+- **A link:** Copy the link, then open Lob by itself.
+- **A picture copied from a web page:** Lob may send the picture's web address, not its words. To send its words, share a screenshot.
+- **Words copied together with a picture:** Lob may send only the words in the picture. Copy the words without the picture, or share a screenshot.
+- **No receipt came back:** the message reads `No receipt came back from <computer>`. It can mean that the computer refused the text or didn't answer. One reason is a full folder (200 texts), which `pocket lob clear --all` there empties. That deletes every text there; `pocket lob list` there shows their ids, and `pocket lob show <id>` reads one first.
+- **The first run:** it may ask up to three things, one after another: about an unknown host, to use the shared item in an SSH script, and to copy to the clipboard. Always Allow stops the last two.
+- **Not in the share sheet:** open the shortcut's details, turn on Show in Share Sheet, then use Edit Actions.
+- **Language:** Lob was tried with the phone set to English.
+- **Names:** Lob holds the same host and user names as the approval shortcut, so take the same care with its file.
 
 ## Replacing a shortcut you already have
 
@@ -148,6 +187,8 @@ Every "Run Script Over SSH" action below has the same fields: Host and User from
 6. Under `Full command`:
    1. "Run Script Over SSH", script: `full ` then `[Shortcut Input]`. Then "Quick Look" on its `[Shell Script Result]`: the whole ask, who asked and the command, which you can scroll. Close it to go on.
    2. "Choose from Menu", prompt `[Card]`, two items, `Go` and `Skip`, with copies of the actions from steps 4 and 5.
+
+For `read_before_go=on`, put only `Full command` and `Skip` on the first menu, in that order. Put `Go` only in the second menu, after Quick Look.
 
 These steps take no handoffs: Go on a handoff is refused and says it needs the current Pocket Shortcut. For handoffs, use the shortcut `pocket shortcut make` builds.
 

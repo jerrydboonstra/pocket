@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs pocket for this user: bin/pocket (with this folder's VERSION written in) to ~/.local/bin/pocket, lib/ to ~/.local/share/pocket/lib/ (pocket finds it
+# Installs pocket for this user: bin/pocket (its parts in bin/pocket.d/ joined into one file, with this folder's VERSION written in) to ~/.local/bin/pocket, lib/ to ~/.local/share/pocket/lib/ (pocket finds it
 # there), the shortcut's icon to ~/.local/share/pocket/assets/, tell-meow to ~/.local/share/pocket/, and ~/.local/bin/phone
 # as a two-line wrapper that runs pocket. --tell-meow sets up delivery to Cat Herder sessions in the named queue folders.
 # Older ssh key lines need pocket key add to add --door. A phone that is not this wrapper is left alone unless --force.
@@ -31,6 +31,12 @@ want=$(printf '#!%s -p\nexec %q "$@"' "$script_bash" "$bin/pocket")
   die "run this from pocket's own folder"
 version=$(cat "$here/VERSION")
 case $version in ''|*[!0-9.]*) die "VERSION is not a version number" ;; esac
+# pocket is installed as one file: its parts joined by bin/pocket.d/assemble.sh, which refuses before printing a byte if any is wrong.
+# Joined here, among the refusals, so nothing is written when it refuses. Its own status is read, not the end of a pipe.
+[ -f "$here/bin/pocket.d/assemble.sh" ] || die "bin/pocket.d/assemble.sh is missing: run this from pocket's own folder"
+assembled=$(mktemp) || die "cannot make a temporary file"
+trap 'rm -f "$assembled"' EXIT
+"$BASH" "$here/bin/pocket.d/assemble.sh" "$here/bin/pocket" > "$assembled" || die "bin/pocket cannot be assembled from its parts"
 [ ! -d "$wrap" ] || die "$wrap is a folder; move it away first"
 [ ! -d "$tell_program" ] || die "$tell_program is a folder; move it away first"
 if [ -e "$wrap" ] || [ -L "$wrap" ]; then
@@ -51,7 +57,9 @@ load_tell_config() (
 account_home=$(_pocket_account_home 2>/dev/null) || account_home=
 # Keep this path identical to whendone_fire's in bin/pocket.
 tell_path="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$account_home/.local/bin"
-tell_problem=; tell_active=no
+tell_problem=; tell_active=no; names_needed=no
+# What ask accepts after --when-done once --tell-meow has run: meow's own <host>:<session>, or one of its role words, whole.
+tell_names_pattern='[A-Za-z0-9._-]+:[A-Za-z0-9._-]+|worker|reviewer|associate|orchestrator|coordinator|solo|planner|integrator|chief|contact|owner'
 if [ -z "$account_home" ] || [ "$HOME" != "$account_home" ]; then
   tell_problem="HOME must be your account's home folder to set up tell-meow"
 elif [[ $tell_program = *[[:cntrl:]]* ]]; then
@@ -88,8 +96,10 @@ if [ "$setup_tell" = yes ]; then
   if [ $# -eq 0 ] && { [ ! -f "$queues" ] || ! grep -q '^/' "$queues"; }; then
     die "name a queue folder or list one in $queues"
   fi
+  # a tell_names line you wrote stays; a commented line is not one, and an empty value counts
+  if [ ! -f "$config" ] || ! grep -q -E '^[[:blank:]]*tell_names[[:blank:]]*=' "$config"; then names_needed=yes; fi
   # An absent file or a new config backup needs a writable parent, possibly above a not-yet-created config folder.
-  if [ "$tell_active" = no ] || [ ! -e "$queues" ]; then
+  if [ "$tell_active" = no ] || [ "$names_needed" = yes ] || [ ! -e "$queues" ]; then
     parent=$config_dir
     while [ ! -e "$parent" ] && [ ! -L "$parent" ]; do
       parent=${parent%/*}; parent=${parent:-/}
@@ -99,7 +109,7 @@ if [ "$setup_tell" = yes ]; then
 fi
 
 tmp=
-trap '[ -z "$tmp" ] || rm -f "$tmp"' EXIT
+trap '[ -z "$tmp" ] || rm -f "$tmp"; rm -f "$assembled"' EXIT
 # put <source> <target> <mode> [pocket]: compare the installed bytes, including the privileged shebang.
 # Copy through a temp file beside the target, so a running copy is never half written.
 put() {
@@ -131,7 +141,7 @@ done < <(cd "$here/lib" && find . -type f)
 mkdir -p "$share/assets"
 put "$here/assets/shortcut-icon.png" "$share/assets/shortcut-icon.png" 644    # `pocket shortcut make` copies it out
 put "$here/examples/tell-meow" "$tell_program" 755
-put "$here/bin/pocket" "$bin/pocket" 755 pocket
+put "$assembled" "$bin/pocket" 755 pocket
 src=$(mktemp)
 printf '%s\n' "$want" > "$src"
 put "$src" "$wrap" 755
@@ -154,14 +164,15 @@ if [ "$setup_tell" = yes ]; then
     append_line "$queues" "$folder"
   done
   # Enable delivery only after the queue list and installed program are ready. Never overwrite an earlier backup.
-  if [ "$tell_active" = no ]; then
-    if [ -f "$config" ]; then
-      tmp=$(mktemp "$config.bak.XXXXXX")
-      cp -p "$config" "$tmp"
-      tmp=
-    fi
-    append_line "$config" "tell_command=$tell_program"
+  # One backup, before the first line is added, and none when nothing is added. tell_names goes first and tell_command
+  # last, so delivery is still the last thing switched on.
+  if { [ "$tell_active" = no ] || [ "$names_needed" = yes ]; } && [ -f "$config" ]; then
+    tmp=$(mktemp "$config.bak.XXXXXX")
+    cp -p "$config" "$tmp"
+    tmp=
   fi
+  [ "$names_needed" = no ] || append_line "$config" "tell_names=$tell_names_pattern"
+  [ "$tell_active" = yes ] || append_line "$config" "tell_command=$tell_program"
   printf '%s\n' 'To check delivery, replace <session> with the <host>:<session> to tell and <id> with the id ask prints:' \
     '  echo true | pocket ask --item tell-test --who local:tell-test --why "check tell delivery" --when-done <session>' \
     '  pocket withdraw <id> --who local:tell-test' \

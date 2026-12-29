@@ -7,6 +7,9 @@ set -u
 export POCKET_NOTIFY=none     # the tests never send a notification; test-notify.sh covers that with a stub
 here=$(cd "$(dirname "$0")" && pwd)
 pocket=$here/../bin/pocket
+# shellcheck source=tests/helpers/assembled.bash
+. "$here/helpers/assembled.bash"
+src=$(assembled_pocket "$pocket") || exit 1   # the whole source, for the checks that read its text
 # only an sshd that was started is killed: `kill 0` would signal this whole process group, the CI runner's included
 T=$(mktemp -d); sshd_pid=; trap '[ -z "$sshd_pid" ] || kill "$sshd_pid" 2>/dev/null; rm -rf "$T"' EXIT
 # shellcheck source=tests/helpers/door.bash
@@ -38,7 +41,7 @@ refused() { # name command
   rm -f "$T/x"; local out rc
   out=$(SSH_ORIGINAL_COMMAND=$2 SSH_CONNECTION="1.2.3.4 5 6.7.8.9 22" "$pocket" --door 2>&1); rc=$?
   check "$1 exit 2" "$rc" 2
-  check "$1 lists the verbs" "$(grep -c 'verbs: on off state show card full hash text run skip copy' <<<"$out")" 1
+  check "$1 lists the verbs" "$(grep -c 'verbs: on off state show card full hash text run skip copy lob' <<<"$out")" 1
   check "$1 ran nothing" "$([ -e "$T/x" ] && echo made || echo clean)" clean
 }
 refused "injection by semicolon" "on; touch $T/x"
@@ -66,7 +69,7 @@ check "marker login without command: no verb" "$(grep -c '^pocket: no verb$' <<<
 check "marker and original command" "$(SSH_ORIGINAL_COMMAND=state "$pocket" --door)" "$("$pocket" state)"
 check "marker with extra argv is local and refused" "$(env -u SSH_ORIGINAL_COMMAND -u SSH_CONNECTION "$pocket" --door state >/dev/null 2>&1; echo $?)" 2
 # A single dispatcher function must own every assignment selecting door mode.
-if ! python3 - "$pocket" <<'PYGUARD'
+if ! python3 - "$src" <<'PYGUARD'
 import pathlib, re, sys
 code = pathlib.Path(sys.argv[1]).read_text()
 assign = r"""(?m)(?:^|[;\s])(?:(?:local|declare)(?:\s+-[a-zA-Z]+)*\s+)?(?:mode=["']?ssh["']?|verbs=["']?\$(?:SSH_VERBS|\{SSH_VERBS\})["']?)(?=[;\s]|$)"""
@@ -130,7 +133,7 @@ check "ssh: state after on" "$(rssh state | awk '{print $1}')" on
 for c in "ls" "on; id" "sudo -n true"; do
   out=$(rssh "$c"); rc=$?
   check "ssh '$c' exit 2" "$rc" 2
-  check "ssh '$c' lists the verbs" "$(grep -c 'verbs: on off state show card full hash text run skip copy' <<<"$out")" 1
+  check "ssh '$c' lists the verbs" "$(grep -c 'verbs: on off state show card full hash text run skip copy lob' <<<"$out")" 1
 done
 rm -f "$T/x"; rssh "on; touch $T/x" >/dev/null
 check "ssh: nothing ran" "$([ -e "$T/x" ] && echo made || echo clean)" clean
@@ -145,7 +148,7 @@ check "ssh: a second run reports the stored result" "$out" "Already handled: don
 check "ssh: the command still ran only once" "$(wc -l < "$HOME/ssh-runs" | tr -d ' ')" 1
 check "ssh: ask is not a verb for the phone" "$(rssh "ask --item x --who y --why z" >/dev/null; echo $?)" 2
 check "ssh: result is not a verb for the phone" "$(rssh "result $id" >/dev/null; echo $?)" 2
-check "ssh: a plain login gets no shell" "$(rssh </dev/null | grep -c 'verbs: on off state show card full hash text run skip copy')" 1
+check "ssh: a plain login gets no shell" "$(rssh </dev/null | grep -c 'verbs: on off state show card full hash text run skip copy lob')" 1
 # Old forced-command lines refuse, with the repair named, until key add updates them.
 sed 's/ --door"/"/' "$T/authorized_keys" > "$T/legacy_keys"
 chmod 600 "$T/legacy_keys"

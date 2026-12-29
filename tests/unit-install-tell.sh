@@ -9,13 +9,18 @@ fail=0
 check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got '$2', want '$3'"; fail=1; fi; }
 C=$T/copy; H=$T/home; cfgdir=$H/.config/pocket; config=$cfgdir/config; queues=$cfgdir/tell-queues
 program=$H/.local/share/pocket/tell-meow
+# the pattern --tell-meow writes: meow's own <host>:<session>, or one of meow's role words, whole (checked by ask)
+names='[A-Za-z0-9._-]+:[A-Za-z0-9._-]+|worker|reviewer|associate|orchestrator|coordinator|solo|planner|integrator|chief|contact|owner'
+nl="tell_names=$names"
 mkdir -p "$C" "$T/path" "$T/with-meow" "$T/run-bin" "$T/tmp" "$T/queue" "$T/queue one" "$T/queue two" "$T/earlier" "$T/line"$'\n'"break" "$T/trailing"$'\n'
 cp -R "$root/install.sh" "$root/VERSION" "$root/bin" "$root/lib" "$root/assets" "$root/examples" "$C/" || exit 1
 printf '\n_pocket_account_home() { printf %%s "%s"; }\n' "$H" >> "$C/lib/config.sh"
 
 # Check the production path against the path whendone_fire passes. In the temporary copy alone replace the fixed
 # system folders with an empty directory, so even a host with meow installed system-wide can exercise both cases.
-pocket_tell_path=$(sed -n '/^whendone_fire()/,/^}/ s/.* PATH="\([^" ]*\)".*/\1/p' "$root/bin/pocket")
+# shellcheck source=tests/helpers/assembled.bash
+. "$root/tests/helpers/assembled.bash"
+pocket_tell_path=$(sed -n '/^whendone_fire()/,/^}/ s/.* PATH="\([^" ]*\)".*/\1/p' "$(assembled_pocket "$root/bin/pocket")")
 installer_tell_path=$(sed -n 's/^[[:blank:]]*tell_path="\([^" ]*\)".*/\1/p' "$root/install.sh")
 check "tell path: whendone_fire supplies a path" "$([ -n "$pocket_tell_path" ] && echo yes)" yes
 check "tell path: installer matches whendone_fire" "$installer_tell_path" "$pocket_tell_path"
@@ -97,7 +102,7 @@ check "setup: exit" "$rc" 0
 check "setup: installs the executable program" "$([ -x "$program" ] && cmp -s "$program" "$root/examples/tell-meow" && echo yes)" yes
 check "setup: program mode" "$(mode_of "$program" 2>/dev/null)" 755
 check "setup: keeps order and appends each new absolute directory once" "$(cat "$queues")" "$oldqueues"$'\n'"$T/queue two"
-check "setup: preserves the config contents and adds the line" "$(cat "$config")" "$oldconfig"$'\n'"tell_command=$program"
+check "setup: preserves the config contents and adds the line" "$(cat "$config")" "$oldconfig"$'\n'"$nl"$'\n'"tell_command=$program"
 check "setup: keeps the config link" "$(readlink "$config")" ../../config-target
 check "setup: keeps the queue list link" "$(readlink "$queues")" ../../queues-target
 check "setup: preserves the config mode" "$(mode_of "$H/config-target")" 640
@@ -122,7 +127,7 @@ check "reuse listed queues: changes no file" "$(snap)" "$before"
 fresh
 run 'new config with meow only on tell path' "$shell_path" --tell-meow "$T/queue one" "$T/queue two"
 check "new config: exit" "$rc" 0
-check "new config: its one line" "$(cat "$config" 2>/dev/null)" "tell_command=$program"
+check "new config: its two lines, tell_names first" "$(cat "$config" 2>/dev/null)" "$nl"$'\n'"tell_command=$program"
 check "new config: private mode" "$(mode_of "$config" 2>/dev/null)" 600
 check "new config: both folders in order" "$(cat "$queues" 2>/dev/null)" "$T/queue one"$'\n'"$T/queue two"
 
@@ -131,7 +136,7 @@ printf '%s\n' "$T/queue one" > "$queues"
 run 'setup from existing list' "$shell_path" --tell-meow
 check "setup from existing list: exit" "$rc" 0
 check "setup from existing list: leaves queue list" "$(cat "$queues")" "$T/queue one"
-check "setup from existing list: enables program" "$(cat "$config" 2>/dev/null)" "tell_command=$program"
+check "setup from existing list: enables program" "$(cat "$config" 2>/dev/null)" "$nl"$'\n'"tell_command=$program"
 
 # Appending must preserve the last line, even without a terminating newline.
 fresh; mkdir -p "$cfgdir"
@@ -139,7 +144,7 @@ printf 'run_limit=77' > "$config"
 printf '%s' "$T/queue one" > "$queues"
 run 'unterminated last lines' "$shell_path" --tell-meow "$T/queue two"
 check "unterminated last lines: exit" "$rc" 0
-check "unterminated last lines: config has two separate lines" "$(cat "$config")" "run_limit=77"$'\n'"tell_command=$program"
+check "unterminated last lines: config has two separate lines" "$(cat "$config")" "run_limit=77"$'\n'"$nl"$'\n'"tell_command=$program"
 check "unterminated last lines: queue list has two separate lines" "$(cat "$queues")" "$T/queue one"$'\n'"$T/queue two"
 check "unterminated last lines: the loader accepts the config" "$(load 2>/dev/null)" "$program"$'\n'77
 
@@ -155,7 +160,7 @@ printf '#!/bin/sh\necho foreign-phone\n' > "$H/.local/bin/phone"; chmod 755 "$H/
 run 'force and setup' "$shell_path" --force --tell-meow "$T/queue one"
 check "force and setup: exit" "$rc" 0
 check "force and setup: replaces the foreign wrapper" "$(sed -n 2p "$H/.local/bin/phone")" "exec $H/.local/bin/pocket \"\$@\""
-check "force and setup: enables program" "$(cat "$config" 2>/dev/null)" "tell_command=$program"
+check "force and setup: enables program" "$(cat "$config" 2>/dev/null)" "$nl"$'\n'"tell_command=$program"
 check "force and setup: records queue" "$(cat "$queues" 2>/dev/null)" "$T/queue one"
 
 # Disabling delivery and enabling it again must keep the earlier backup, even if the new config differs.
@@ -178,6 +183,44 @@ run 'enable again' "$shell_path" --tell-meow "$T/queue one"
 check "enable again: exit" "$rc" 0
 check "enable again: first backup still intact" "$(backup_count "$T/first-config")" 1
 check "enable again: second backup intact" "$(backup_count "$T/second-config")" 1
+
+# tell_names: written with tell_command, also on a rerun when tell_command is already ours, never twice, and a line the
+# user wrote (spaces, an empty value) is kept. A commented line is not a line. One backup, made before the first append.
+tn_count() { grep -c -E '^[[:blank:]]*tell_names[[:blank:]]*=' "$config"; }
+fresh; mkdir -p "$cfgdir"; printf 'run_limit=77\ntell_command=%s\n' "$program" > "$config"; cp "$config" "$T/upgrade-config"
+printf '%s\n' "$T/queue one" > "$queues"
+run 'rerun with our tell_command and no tell_names' "$shell_path" --tell-meow
+check "rerun: exit" "$rc" 0
+check "rerun: tell_names appended, tell_command kept" "$(cat "$config")" "$(cat "$T/upgrade-config")"$'\n'"$nl"
+check "rerun: one backup of the old config" "$(backup_count "$T/upgrade-config")" 1
+before=$(snap)
+run 'second rerun' "$shell_path" --tell-meow
+check "second rerun: exit" "$rc" 0
+check "second rerun: changes nothing, no second backup" "$(snap)" "$before"
+check "second rerun: one tell_names line" "$(tn_count)" 1
+for mine in 'tell_names=mac:.*' '  tell_names = x' 'tell_names='; do
+  fresh; mkdir -p "$cfgdir"; printf '%s\n' "$mine" > "$config"
+  run "a tell_names you wrote ($mine)" "$shell_path" --tell-meow "$T/queue one"
+  check "kept ($mine): exit" "$rc" 0
+  check "kept ($mine): your line stays, the only one" "$(tn_count)" 1
+  check "kept ($mine): tell_command added after it" "$(cat "$config")" "$mine"$'\n'"tell_command=$program"
+done
+fresh; mkdir -p "$cfgdir"; printf '# tell_names=old\n' > "$config"
+run 'a commented tell_names' "$shell_path" --tell-meow "$T/queue one"
+check "commented: exit" "$rc" 0
+check "commented: a real line is added" "$(cat "$config")" $'# tell_names=old\n'"$nl"$'\n'"tell_command=$program"
+# the installed pocket, against the config the installer wrote: the short name is refused, the full and role names are taken
+fresh; run 'config for the real ask' "$shell_path" --tell-meow "$T/queue one"
+asked() {  # session name -> exit code of the real ask, its output in $T/ask-out
+  printf 'true\n' | env -i HOME="$H" PATH="$shell_path:/usr/bin:/bin" POCKET_STATE_DIR="$T/ask-state" POCKET_NOTIFY=none \
+    "$H/.local/bin/pocket" ask --item tn-item --who test:asker --why testing --does check --when-done "$1" > "$T/ask-out" 2>&1
+}
+asked build-bot; check "real ask: build-bot refused" "$?" 2
+check "real ask: the refusal names tell_names" "$(grep -c tell_names "$T/ask-out")" 1
+for ok in mac:build-bot planner; do
+  asked "$ok"; check "real ask: $ok taken" "$?" 0
+  "$H/.local/bin/pocket" withdraw "$(head -1 "$T/ask-out" | tr -dc 'a-f0-9')" --who test:asker > /dev/null 2>&1
+done
 
 # 3: each distinct refusal has one diagnostic and changes nothing, even if normal install files are absent.
 refused() {  # case, diagnostic text (regex), PATH, args
@@ -230,6 +273,12 @@ if [ "$(id -u)" != 0 ]; then
   fresh; mkdir -p "$cfgdir"; printf '%s\n' "$T/queue one" > "$H/queues-target"; chmod 400 "$H/queues-target"
   ln -s ../../queues-target "$queues"
   refused 'read-only queue list link' 'tell-queues' "$shell_path" "$T/queue two"
+  # tell_command is already ours, tell_names is missing, the queue list exists and the config folder can't take a backup:
+  # refused before anything is installed
+  fresh; mkdir -p "$cfgdir"; printf 'tell_command=%s\n' "$program" > "$config"; printf '%s\n' "$T/queue one" > "$queues"
+  chmod 500 "$cfgdir"
+  refused 'tell_names missing and the config folder is read-only' 'writable' "$shell_path" "$T/queue one"
+  chmod 700 "$cfgdir"
 else
   echo 'skipped read-only link cases: running as root'
 fi
