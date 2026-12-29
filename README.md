@@ -21,7 +21,7 @@ printf 'say "Pocket here. Your build passed."\n' | pocket ask --item release-che
   --why "Build is green." --does "Say so out loud on the Mac."
 ```
 
-On Linux, queue `date` instead: `printf 'date\n' | pocket ask --item check --who linux:bot --why "Build is green." --does "Print the date."`
+On Linux, queue `date` instead.
 
 ### What it looks like
 
@@ -30,8 +30,6 @@ The shortcut first, then an ask from notification to result, on an iPhone.
 <a href="https://jerryboonstra.com/readme/pocket/shortcut-card-light-v1.png#gh-light-mode-only"><img src="https://jerryboonstra.com/readme/pocket/shortcut-card-light-v1.png" alt="The Pocket shortcut's tile, and its card: read the entry over SSH, choose Go, Skip or Full command, send it, show the result." width="360"></a><a href="https://jerryboonstra.com/readme/pocket/shortcut-card-dark-v1.png#gh-dark-mode-only"><img src="https://jerryboonstra.com/readme/pocket/shortcut-card-dark-v1.png" alt="The Pocket shortcut's tile, and its card: read the entry over SSH, choose Go, Skip or Full command, send it, show the result." width="360"></a>
 
 <blockquote><sub>A drawing of a one-computer shortcut, not a capture. The wording on your device may differ.</sub></blockquote>
-
-**From notification to result**
 
 <table>
 <tr>
@@ -49,11 +47,15 @@ The shortcut first, then an ask from notification to result, on an iPhone.
 
 ## Built on Shortcuts
 
-**Shortcuts talks to your computer.**
+The approval shortcut uses Shortcuts' SSH action and sends only `card`, `hash`, `full`, `run`, `skip` or `copy` with an id.
 
-- **No copy and paste:** Run Script Over SSH.
-- **Fixed commands:** it sends only `card`, `hash`, `full`, `run`, `skip` or `copy` with an id.
-- **Lob, a second shortcut:** sends text, or a screenshot's words, to your computer with `lob txt`. Off until you [turn it on](docs/phone.md#lob-send-text-to-your-computer).
+### Lob: send text to your computer
+
+**Lob, a second shortcut, sends text or a screenshot's words from your phone to your computer.**
+
+- **Share to Lob:** text, or a screenshot of an error, say. Only the words go, with `lob txt`.
+- **Paste its receipt into a chat:** an agent on that computer reads `lob 1a2b3c4d` with `pocket lob show`.
+- **Off by default:** [turn it on](docs/phone.md#lob-send-text-to-your-computer).
 
 ## Why it's safe
 
@@ -62,7 +64,7 @@ The shortcut first, then an ask from notification to result, on an iPhone.
 - **One program:** the device's key is added with `restrict` and a forced command, so it opens `pocket` and no shell.
 - **A closed list:** door verbs need `--door` and a root-owned sshd ancestor. The device cannot queue.
 - **Your tap:** a command runs at most once, and only if it is still the text that was queued. It expires after 4 hours and stops after 120 s (`run_limit`), unless it detaches itself.
-- **A never-queue list:** some commands are refused even if you would approve them (listed in Reference).
+- **A never-queue list:** some commands are refused even if you would approve them.
 - **Handoffs:** pocket never runs a `pocket ask --handoff` command; the device's Copy sends `copy`, and you paste it in a terminal.
 - **Ports:** taps use ssh. Only `--send` starts a server, for up to 15 minutes.
 - **What leaves your computer:** `pocket push` and `notify=pushover` send text and links to Pushover. Pocket adds no command text. Pushes are not end-to-end encrypted today: the push service can read them. Encryption is on the [roadmap](docs/roadmap.md).
@@ -73,11 +75,11 @@ The shortcut first, then an ask from notification to result, on an iPhone.
 
 **Know the limits.**
 
-- **Read Full command before Go:** the card is the asker's own words, unchecked; the never-queue list is a backstop a script or `bash -c` gets past.
+- **Read Full command before Go:** the card is the asker's own words, unchecked; the never-queue list is a backstop a script or `bash -c` gets past. To get Go only after it, set `read_before_go=on` and remake the shortcut.
 - **Guard the device:** whoever holds it and its key can approve what is waiting.
 - **Not a wall on the computer:** a hostile program running as you could run commands without pocket.
 
-Full list, by permission mode: [Where this holds](docs/where-this-holds.md).
+Full list: [Where this holds](docs/where-this-holds.md).
 
 ## Reaching your computer
 
@@ -115,14 +117,14 @@ make install
 
 - [Install](docs/install.md): setup, networking, [upgrading](docs/install.md#upgrade), safety.
 - [Reference](docs/reference.md): verbs, config, never-queue list.
-- [Notifications](docs/notifications.md): `pocket push`, keys, notifications.
+- [Notifications](docs/notifications.md): `pocket push`, keys.
 - [Attach](docs/attach.md): open a terminal from a notification.
-- [Phone](docs/phone.md): shortcut, second device, Home Screen icon.
+- [Phone](docs/phone.md): shortcuts, second device.
 - [Roadmap](docs/roadmap.md): plans, end-to-end encryption first.
 
 ## The name
 
-pocket is for commands you approve with the phone in your pocket. The logo is a phone in a pocket.
+You approve commands with the phone in your pocket.
 
 ## License
 
